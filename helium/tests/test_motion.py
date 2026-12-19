@@ -13,6 +13,7 @@ from motion import (
     FingerPairDetector,
     MotionTracker,
     PinchDetector,
+    adaptive_alpha,
     classify_direction,
     compute_motion,
     map_normalized_to_pixel,
@@ -275,3 +276,29 @@ def test_finger_pair_detector_thumb_pinky() -> None:
     assert detector.update([make_hand("Right", (0.1, 0.5), (0.6, 0.5))], 101, 101, timestamp_s=1.4).is_pinched is False
     ev2 = detector.update([make_hand("Left", (0.2, 0.2), (0.25, 0.2))], 101, 101, timestamp_s=2.2)
     assert ev2.triggered is True and ev2.hand_id == "Left"
+
+
+def test_adaptive_alpha_and_adaptive_smoothing_tracker() -> None:
+    """adaptive_alpha ramps smoothly from 0.35 (slow) to 0.92 (fast) to cut sweep lag."""
+    assert adaptive_alpha(0.0) == pytest.approx(0.35)
+    assert adaptive_alpha(3.0) == pytest.approx(0.35)
+    mid = adaptive_alpha(10.5)
+    assert 0.35 < mid < 0.92
+    assert adaptive_alpha(18.0) == pytest.approx(0.92)
+    assert adaptive_alpha(100.0) == pytest.approx(0.92)
+
+    const_tracker = MotionTracker(alpha=0.35, adaptive_smoothing=False)
+    adapt_tracker = MotionTracker(alpha=0.35, adaptive_smoothing=True)
+
+    const_tracker.update((0.0, 0.5), width=201, height=201, timestamp_s=1.00)
+    adapt_tracker.update((0.0, 0.5), width=201, height=201, timestamp_s=1.00)
+
+    # Small move (2 px <= 3 px): both use base alpha 0.35 identically.
+    c_small = const_tracker.update((2 / 200, 0.5), width=201, height=201, timestamp_s=1.02)
+    a_small = adapt_tracker.update((2 / 200, 0.5), width=201, height=201, timestamp_s=1.02)
+    assert a_small.smoothed_px == pytest.approx(c_small.smoothed_px)
+
+    # Fast sweep (+100 px): adaptive tracks far closer to raw point (alpha=0.92 vs 0.35).
+    c_fast = const_tracker.update((102 / 200, 0.5), width=201, height=201, timestamp_s=1.04)
+    a_fast = adapt_tracker.update((102 / 200, 0.5), width=201, height=201, timestamp_s=1.04)
+    assert a_fast.smoothed_px[0] > c_fast.smoothed_px[0] + 50.0

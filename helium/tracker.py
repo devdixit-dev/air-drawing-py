@@ -20,6 +20,35 @@ FINGER_TIP_INDICES: dict[str, int] = {
     "Ring": 16,
     "Pinky": 20,
 }
+DEFAULT_MIN_DETECTION_CONFIDENCE: float = 0.35
+DEFAULT_MIN_PRESENCE_CONFIDENCE: float = 0.35
+DEFAULT_MIN_TRACKING_CONFIDENCE: float = 0.30
+DEFAULT_LOW_LIGHT_THRESHOLD: float = 75.0
+DEFAULT_LOW_LIGHT_GAMMA: float = 0.55
+
+_GAMMA_LUT: np.ndarray = np.array(
+    [
+        min(255, int(round(((i / 255.0) ** DEFAULT_LOW_LIGHT_GAMMA) * 255.0)))
+        for i in range(256)
+    ],
+    dtype=np.uint8,
+)
+
+
+def maybe_boost_low_light(
+    frame_bgr: np.ndarray,
+    threshold: float = DEFAULT_LOW_LIGHT_THRESHOLD,
+) -> tuple[np.ndarray, bool]:
+    """Apply fast SIMD gamma=0.55 lift when frame mean brightness is below threshold.
+
+    Always leaves ``frame_bgr`` unmutated (``cv2.LUT`` allocates a new array).
+    """
+    if frame_bgr is None or frame_bgr.size == 0:
+        return (frame_bgr, False)
+    mean_luma = float(frame_bgr[::8, ::8].mean())
+    if mean_luma < threshold:
+        return (cv2.LUT(frame_bgr, _GAMMA_LUT), True)
+    return (frame_bgr, False)
 
 
 @dataclass(frozen=True)
@@ -51,7 +80,14 @@ def _default_image_factory(rgb_frame: np.ndarray) -> Any:
     return mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
 
-def _create_default_landmarker(model_path: Path, num_hands: int) -> Any:
+def _create_default_landmarker(
+    model_path: Path,
+    num_hands: int,
+    *,
+    min_hand_detection_confidence: float = DEFAULT_MIN_DETECTION_CONFIDENCE,
+    min_hand_presence_confidence: float = DEFAULT_MIN_PRESENCE_CONFIDENCE,
+    min_tracking_confidence: float = DEFAULT_MIN_TRACKING_CONFIDENCE,
+) -> Any:
     import mediapipe as mp
 
     if not model_path.is_file():
@@ -64,6 +100,9 @@ def _create_default_landmarker(model_path: Path, num_hands: int) -> Any:
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
         running_mode=mp.tasks.vision.RunningMode.VIDEO,
         num_hands=num_hands,
+        min_hand_detection_confidence=min_hand_detection_confidence,
+        min_hand_presence_confidence=min_hand_presence_confidence,
+        min_tracking_confidence=min_tracking_confidence,
     )
     return mp.tasks.vision.HandLandmarker.create_from_options(options)
 
@@ -97,13 +136,27 @@ class ThumbTracker:
         landmarker: Any | None = None,
         landmarker_factory: Callable[[Path], Any] | None = None,
         num_hands: int = 2,
+        inference_width: int | None = None,
+        min_hand_detection_confidence: float = DEFAULT_MIN_DETECTION_CONFIDENCE,
+        min_hand_presence_confidence: float = DEFAULT_MIN_PRESENCE_CONFIDENCE,
+        min_tracking_confidence: float = DEFAULT_MIN_TRACKING_CONFIDENCE,
+        low_light_boost: bool = True,
         image_factory: Callable[[np.ndarray], Any] | None = None,
         clock_ns: Callable[[], int] | None = None,
     ) -> None:
         if num_hands < 1:
             raise ValueError(f"num_hands must be >= 1, got {num_hands}")
+        if inference_width is not None and inference_width < 0:
+            raise ValueError(f"inference_width must be >= 0 or None, got {inference_width}")
         self.model_path = resolve_model_path(model_path)
         self._num_hands = num_hands
+        self._inference_width: int | None = (
+            None if (inference_width is None or inference_width == 0) else int(inference_width)
+        )
+        self._low_light_boost = bool(low_light_boost)
+        self._min_hand_detection_confidence = float(min_hand_detection_confidence)
+        self._min_hand_presence_confidence = float(min_hand_presence_confidence)
+        self._min_tracking_confidence = float(min_tracking_confidence)
         self._image_factory = image_factory or _default_image_factory
         self._clock_ns = clock_ns or time.monotonic_ns
         self._last_timestamp_ms: int = -1
@@ -114,12 +167,23 @@ class ThumbTracker:
         elif landmarker_factory is not None:
             self._landmarker = landmarker_factory(self.model_path)
         else:
-            self._landmarker = _create_default_landmarker(self.model_path, self._num_hands)
+            self._landmarker = _create_default_landmarker(
+                self.model_path,
+                self._num_hands,
+                min_hand_detection_confidence=self._min_hand_detection_confidence,
+                min_hand_presence_confidence=self._min_hand_presence_confidence,
+                min_tracking_confidence=self._min_tracking_confidence,
+            )
 
     @property
     def num_hands(self) -> int:
         """Maximum number of hands requested from MediaPipe."""
         return self._num_hands
+
+    @property
+    def inference_width(self) -> int | None:
+        """Optional downscaled width used for inference only (None = full resolution)."""
+        return self._inference_width
 
     @property
     def last_timestamp_ms(self) -> int:
@@ -143,7 +207,20 @@ class ThumbTracker:
         if frame_bgr is None or frame_bgr.size == 0:
             return None
 
-        rgb = np.ascontiguousarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
+        work_frame = frame_bgr
+        if (
+            self._inference_width is not None
+            and frame_bgr.shape[1] > self._inference_width
+        ):
+            height, width = frame_bgr.shape[:2]
+            new_w = self._inference_width
+            new_h = max(1, int(round(height * (new_w / width))))
+            work_frame = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+
+        if self._low_light_boost:
+            work_frame, _boosted = maybe_boost_low_light(work_frame)
+
+        rgb = np.ascontiguousarray(cv2.cvtColor(work_frame, cv2.COLOR_BGR2RGB))
         mp_image = self._image_factory(rgb)
         ts_ms = self._next_timestamp_ms(timestamp_ms)
         return self._landmarker.detect_for_video(mp_image, ts_ms)

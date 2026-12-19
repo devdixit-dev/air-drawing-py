@@ -13,7 +13,9 @@ import pytest
 
 from app import (
     CaptureState,
+    DEFAULT_INFERENCE_WIDTH,
     RAW_MARKER_COLOR_BGR,
+    ThreadedCamera,
     ViewState,
     build_shortcut_detectors,
     cleanup_resources,
@@ -43,7 +45,7 @@ from settings import (
     save_settings,
 )
 from settings_ui import SettingsPanel
-from tracker import FINGER_TIP_INDICES, THUMB_TIP_INDEX, ThumbTracker
+from tracker import FINGER_TIP_INDICES, THUMB_TIP_INDEX, ThumbTracker, maybe_boost_low_light
 
 
 class _FakeLandmarker:
@@ -1294,3 +1296,122 @@ def test_draw_mode_ignores_pinch_and_mode_switch_awaits_release(tmp_path: Path) 
     _step(1_600_000_000)
     assert recorder.is_recording is True
     recorder.stop()
+
+
+def test_thumb_tracker_inference_width_downscales_without_mutation() -> None:
+    """ThumbTracker(inference_width=320) resizes only the inference copy and keeps input untouched."""
+    seen_shapes: list[tuple[int, int, int]] = []
+
+    def record_image(rgb: np.ndarray) -> np.ndarray:
+        seen_shapes.append(rgb.shape)
+        return rgb
+
+    frame = np.full((480, 640, 3), 42, dtype=np.uint8)
+    frame_before = frame.copy()
+
+    t_scaled = ThumbTracker(
+        landmarker=_FakeLandmarker([]),
+        image_factory=record_image,
+        inference_width=320,
+    )
+    assert t_scaled.inference_width == 320
+    t_scaled.detect_hands(frame, timestamp_ms=10)
+    assert seen_shapes[-1] == (240, 320, 3)
+    assert frame.shape == (480, 640, 3)
+    assert np.array_equal(frame, frame_before)
+
+    t_full = ThumbTracker(
+        landmarker=_FakeLandmarker([]),
+        image_factory=record_image,
+        inference_width=None,
+    )
+    assert t_full.inference_width is None
+    t_full.detect_hands(frame, timestamp_ms=20)
+    assert seen_shapes[-1] == (480, 640, 3)
+
+
+def test_threaded_camera_newest_frame_and_settings_in_place() -> None:
+    """ThreadedCamera returns newest frame & stops cleanly on EOF; SettingsPanel supports in_place."""
+    import threading
+
+    gate = threading.Event()
+    frames = [
+        np.full((8, 8, 3), 1, dtype=np.uint8),
+        np.full((8, 8, 3), 2, dtype=np.uint8),
+        np.full((8, 8, 3), 3, dtype=np.uint8),
+    ]
+
+    class _BurstCap:
+        def __init__(self) -> None:
+            self.idx = 0
+            self.released = False
+
+        def isOpened(self) -> bool:
+            return True
+
+        def set(self, _prop: int, _val: float) -> bool:
+            return True
+
+        def read(self) -> tuple[bool, np.ndarray | None]:
+            if self.idx < len(frames):
+                img = frames[self.idx]
+                self.idx += 1
+                if self.idx == len(frames):
+                    gate.set()
+                return (True, img)
+            gate.wait(timeout=0.5)
+            return (False, None)
+
+        def release(self) -> None:
+            self.released = True
+
+    cap = _BurstCap()
+    threaded = ThreadedCamera(cap).start()
+    try:
+        assert gate.wait(timeout=1.0)
+        ok, latest = threaded.read(timeout_s=0.5)
+        assert ok is True and latest is not None
+        # Should deliver newest frame (value 3), not stale frame 1.
+        assert int(latest[0, 0, 0]) == 3
+    finally:
+        threaded.release()
+    assert cap.released is True
+
+    # SettingsPanel.render in_place=True mutates passed copy directly; False keeps source intact.
+    panel = SettingsPanel(is_open=False)
+    settings = AppSettings()
+    view_state = ViewState()
+    buf = np.zeros((240, 320, 3), dtype=np.uint8)
+    copied = panel.render(buf, settings, view_state, in_place=False)
+    assert copied is not buf
+    assert np.all(buf == 0)
+    in_place_out = panel.render(buf, settings, view_state, in_place=True)
+    assert in_place_out is buf
+    assert np.any(buf > 0)
+
+
+def test_low_light_boost_and_tracker_defaults() -> None:
+    """Low-light gamma LUT boosts dark inference copies only; DEFAULT_INFERENCE_WIDTH is 0."""
+    assert DEFAULT_INFERENCE_WIDTH == 0
+
+    dark = np.full((64, 64, 3), 20, dtype=np.uint8)
+    dark_before = dark.copy()
+    boosted, did_boost = maybe_boost_low_light(dark, threshold=75.0)
+    assert did_boost is True
+    assert boosted.mean() > 50.0
+    assert np.array_equal(dark, dark_before)
+
+    bright = np.full((64, 64, 3), 140, dtype=np.uint8)
+    not_boosted, did_boost_bright = maybe_boost_low_light(bright, threshold=75.0)
+    assert did_boost_bright is False
+    assert np.array_equal(not_boosted, bright)
+
+    seen_means: list[float] = []
+    tracker = ThumbTracker(
+        landmarker=_FakeLandmarker([]),
+        image_factory=lambda rgb: (seen_means.append(float(rgb.mean())), rgb)[1],
+        low_light_boost=True,
+    )
+    tracker.detect_hands(dark, timestamp_ms=10)
+    assert seen_means[-1] > 50.0
+    assert np.array_equal(dark, dark_before)

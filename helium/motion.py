@@ -83,6 +83,37 @@ def smooth_point(
     )
 
 
+def adaptive_alpha(
+    distance_px: float,
+    *,
+    base_alpha: float = DEFAULT_SMOOTHING_ALPHA,
+    max_alpha: float = 0.92,
+    slow_px: float = 3.0,
+    fast_px: float = 18.0,
+) -> float:
+    """Ramp smoothing alpha from ``base_alpha`` (slow) to ``max_alpha`` (fast).
+
+    Uses a smoothstep curve so small jitter stays damped while fast hand sweeps
+    track closely with minimal lag.
+    """
+    if not (0.0 < base_alpha <= 1.0):
+        raise ValueError(f"base_alpha must be in (0, 1], got {base_alpha}")
+    if not (base_alpha <= max_alpha <= 1.0):
+        raise ValueError(f"max_alpha must be in [base_alpha, 1], got {max_alpha}")
+    if slow_px < 0.0:
+        raise ValueError(f"slow_px must be >= 0, got {slow_px}")
+    if fast_px < slow_px:
+        raise ValueError(f"fast_px ({fast_px}) must be >= slow_px ({slow_px})")
+
+    if not math.isfinite(distance_px) or distance_px <= slow_px:
+        return float(base_alpha)
+    if fast_px == slow_px or distance_px >= fast_px:
+        return float(max_alpha)
+    t = (float(distance_px) - slow_px) / (fast_px - slow_px)
+    s = t * t * (3.0 - 2.0 * t)
+    return float(base_alpha + s * (max_alpha - base_alpha))
+
+
 def classify_direction(
     dx: float,
     dy: float,
@@ -160,6 +191,11 @@ class MotionTracker:
         max_gap_s: float = DEFAULT_MAX_GAP_S,
         min_move_px: float = DEFAULT_MIN_MOVE_PX,
         fps_window: int = DEFAULT_FPS_WINDOW,
+        *,
+        adaptive_smoothing: bool = False,
+        max_alpha: float = 0.92,
+        slow_px: float = 3.0,
+        fast_px: float = 18.0,
     ) -> None:
         if not (0.0 < alpha <= 1.0):
             raise ValueError(f"alpha must be in (0, 1], got {alpha}")
@@ -167,10 +203,24 @@ class MotionTracker:
             raise ValueError(f"max_gap_s must be > 0, got {max_gap_s}")
         if min_move_px < 0.0:
             raise ValueError(f"min_move_px must be >= 0, got {min_move_px}")
+        if not (0.0 < max_alpha <= 1.0):
+            raise ValueError(f"max_alpha must be in (0, 1], got {max_alpha}")
+        if adaptive_smoothing and max_alpha < alpha:
+            raise ValueError(
+                f"max_alpha ({max_alpha}) must be >= alpha ({alpha}) when adaptive_smoothing is True"
+            )
+        if slow_px < 0.0:
+            raise ValueError(f"slow_px must be >= 0, got {slow_px}")
+        if fast_px < slow_px:
+            raise ValueError(f"fast_px ({fast_px}) must be >= slow_px ({slow_px})")
 
         self.alpha = alpha
         self.max_gap_s = max_gap_s
         self.min_move_px = min_move_px
+        self.adaptive_smoothing = bool(adaptive_smoothing)
+        self.max_alpha = float(max(alpha, max_alpha)) if not adaptive_smoothing else float(max_alpha)
+        self.slow_px = float(slow_px)
+        self.fast_px = float(fast_px)
         self._fps_tracker = FPSTracker(window_size=fps_window)
         self._prev_smooth_px: tuple[float, float] | None = None
         self._last_timestamp_s: float | None = None
@@ -237,10 +287,23 @@ class MotionTracker:
             direction = None
             is_fresh_start = True
         else:
+            effective_alpha = self.alpha
+            if self.adaptive_smoothing:
+                raw_dist = math.hypot(
+                    float(raw_px[0]) - self._prev_smooth_px[0],
+                    float(raw_px[1]) - self._prev_smooth_px[1],
+                )
+                effective_alpha = adaptive_alpha(
+                    raw_dist,
+                    base_alpha=self.alpha,
+                    max_alpha=self.max_alpha,
+                    slow_px=self.slow_px,
+                    fast_px=self.fast_px,
+                )
             smoothed_px = smooth_point(
                 self._prev_smooth_px,
                 (float(raw_px[0]), float(raw_px[1])),
-                self.alpha,
+                effective_alpha,
             )
             distance_px, speed_px_s, direction = compute_motion(
                 self._prev_smooth_px,

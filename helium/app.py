@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,94 @@ PINCH_LINE_COLOR_BGR = (255, 255, 255)
 FLASH_DURATION_S = 0.15
 TOAST_DURATION_S = 2.0
 DEFAULT_RECORDING_FPS = 20.0
+DEFAULT_INFERENCE_WIDTH = 0
+DEFAULT_NUM_HANDS = 2
+DEFAULT_TARGET_FPS = 60
+_REAL_VIDEO_CAPTURE = cv2.VideoCapture
+
+
+class ThreadedCamera:
+    """Low-latency camera wrapper whose daemon thread keeps only the newest frame."""
+
+    def __init__(self, camera: Any) -> None:
+        self._camera = camera
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._frame_ready = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._latest_frame: np.ndarray | None = None
+        self._frame_seq: int = 0
+        self._last_read_seq: int = 0
+        self._eof: bool = False
+        self._released: bool = False
+
+    def start(self) -> ThreadedCamera:
+        """Start the background capture thread and return self."""
+        if self._thread is not None or self._released:
+            return self
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def _capture_loop(self) -> None:
+        while not self._stop_event.is_set():
+            ok, frame = self._camera.read()
+            if not ok or frame is None:
+                with self._lock:
+                    self._eof = True
+                self._frame_ready.set()
+                return
+            with self._lock:
+                self._latest_frame = frame
+                self._frame_seq += 1
+            self._frame_ready.set()
+
+    def read(self, timeout_s: float = 0.5) -> tuple[bool, np.ndarray | None]:
+        """Return the newest captured frame, waiting briefly if none arrived yet."""
+        if self._thread is None:
+            return self._camera.read()
+
+        while not self._stop_event.is_set():
+            with self._lock:
+                if self._frame_seq > self._last_read_seq and self._latest_frame is not None:
+                    self._last_read_seq = self._frame_seq
+                    return (True, self._latest_frame)
+                if self._eof:
+                    return (False, None)
+                self._frame_ready.clear()
+
+            if not self._frame_ready.wait(timeout=timeout_s):
+                with self._lock:
+                    if self._eof and self._frame_seq <= self._last_read_seq:
+                        return (False, None)
+                    if self._latest_frame is not None and self._frame_seq > self._last_read_seq:
+                        self._last_read_seq = self._frame_seq
+                        return (True, self._latest_frame)
+                    if self._stop_event.is_set():
+                        return (False, None)
+        return (False, None)
+
+    def isOpened(self) -> bool:
+        """Proxy underlying camera open state."""
+        return bool(self._camera.isOpened())
+
+    def set(self, prop: int, value: Any) -> bool:
+        """Proxy property setting to the underlying camera."""
+        return bool(self._camera.set(prop, value))
+
+    def release(self) -> None:
+        """Stop background capture thread and release the underlying camera."""
+        if self._released:
+            return
+        self._released = True
+        self._stop_event.set()
+        self._frame_ready.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._camera.release()
 
 
 @dataclass
@@ -939,6 +1028,30 @@ def _reload_detectors(
     return build_shortcut_detectors(settings)
 
 
+def _configure_camera_low_latency(
+    cap: Any,
+    width: int | None,
+    height: int | None,
+    fps: int | None,
+) -> None:
+    """Apply best-effort low-latency capture settings to a camera object."""
+    settings: list[tuple[int, Any]] = [
+        (cv2.CAP_PROP_BUFFERSIZE, 1),
+        (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+    ]
+    if width is not None:
+        settings.append((cv2.CAP_PROP_FRAME_WIDTH, width))
+    if height is not None:
+        settings.append((cv2.CAP_PROP_FRAME_HEIGHT, height))
+    if fps is not None and fps > 0:
+        settings.append((cv2.CAP_PROP_FPS, fps))
+    for prop, value in settings:
+        try:
+            cap.set(prop, value)
+        except cv2.error:
+            pass
+
+
 def run_app(
     camera_index: int = 0,
     width: int | None = DEFAULT_WIDTH,
@@ -953,6 +1066,11 @@ def run_app(
     capture_dir: str | Path | None = None,
     recordings_dir: str | Path | None = None,
     open_settings: bool = False,
+    inference_width: int | None = DEFAULT_INFERENCE_WIDTH,
+    num_hands: int = DEFAULT_NUM_HANDS,
+    fps: int | None = DEFAULT_TARGET_FPS,
+    threaded: bool = True,
+    low_light_boost: bool = True,
 ) -> None:
     """Run the interactive Air Drawing webcam loop."""
     resolved_settings_path = Path(settings_path)
@@ -972,9 +1090,12 @@ def run_app(
     initial_mode = app_mode if app_mode in APP_MODES else settings.mode
     initial_view = view_mode if show_camera else "canvas-only"
 
-    cap: cv2.VideoCapture | None = None
+    cap: Any | None = None
     tracker: ThumbTracker | None = None
-    motion = MotionTracker()
+    motion = MotionTracker(adaptive_smoothing=True)
+    resolved_inference_width = (
+        None if (inference_width is None or inference_width == 0) else int(inference_width)
+    )
     pinch_detector = PinchDetector(
         pinch_threshold_px=settings.pinch_threshold_px,
         release_threshold_px=settings.pinch_release_px,
@@ -1000,16 +1121,24 @@ def run_app(
             pending_clicks.append((int(x), int(y)))
 
     try:
-        cap = cv2.VideoCapture(camera_index)
-        if not cap.isOpened():
+        raw_cap = cv2.VideoCapture(camera_index)
+        if not raw_cap.isOpened():
+            raw_cap.release()
             raise RuntimeError(f"Could not open webcam index {camera_index}.")
 
-        if width is not None:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        if height is not None:
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        _configure_camera_low_latency(raw_cap, width, height, fps)
+        cap = (
+            ThreadedCamera(raw_cap).start()
+            if (threaded and isinstance(raw_cap, _REAL_VIDEO_CAPTURE))
+            else raw_cap
+        )
 
-        tracker = ThumbTracker(model_path=model_path, num_hands=2)
+        tracker = ThumbTracker(
+            model_path=model_path,
+            num_hands=num_hands,
+            inference_width=resolved_inference_width,
+            low_light_boost=low_light_boost,
+        )
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
         try:
             cv2.setMouseCallback(window_name, _on_mouse)
@@ -1062,8 +1191,8 @@ def run_app(
                 launch_app_fn=launch_app,
             )
 
-            # Render clickable toolbar and optional Settings panel on the display copy ONLY.
-            display = settings_panel.render(display, settings, view_state)
+            # Render clickable toolbar and optional Settings panel in-place on display copy ONLY.
+            display = settings_panel.render(display, settings, view_state, in_place=True)
 
             cv2.imshow(window_name, display)
             window_created = True
@@ -1169,6 +1298,33 @@ def _parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--inference-width",
+        type=int,
+        default=DEFAULT_INFERENCE_WIDTH,
+        help=(
+            f"Width used for MediaPipe inference copy only (default: {DEFAULT_INFERENCE_WIDTH}, "
+            "0 = full resolution)."
+        ),
+    )
+    parser.add_argument(
+        "--num-hands",
+        type=int,
+        choices=(1, 2),
+        default=DEFAULT_NUM_HANDS,
+        help=f"Max hands tracked simultaneously (default: {DEFAULT_NUM_HANDS}).",
+    )
+    parser.add_argument(
+        "--fps",
+        type=int,
+        default=DEFAULT_TARGET_FPS,
+        help=f"Requested webcam capture FPS (default: {DEFAULT_TARGET_FPS}).",
+    )
+    parser.add_argument(
+        "--no-low-light-boost",
+        action="store_true",
+        help="Disable automatic dark-room gamma boost on the inference copy.",
+    )
+    parser.add_argument(
         "--open-settings",
         action="store_true",
         help="Open the in-window Settings panel immediately on launch.",
@@ -1199,6 +1355,10 @@ def main() -> None:
         capture_dir=args.capture_dir,
         recordings_dir=args.recordings_dir,
         open_settings=args.open_settings,
+        inference_width=args.inference_width,
+        num_hands=args.num_hands,
+        fps=args.fps,
+        low_light_boost=not args.no_low_light_boost,
     )
 
 

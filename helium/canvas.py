@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -53,7 +54,7 @@ def _put_outlined_text(
     color: tuple[int, int, int],
     thickness: int = 1,
 ) -> None:
-    """Draw text with a dark outline so it stays legible over camera and canvas."""
+    """Draw text with a crisp dark drop shadow so it stays legible over camera and canvas."""
     cv2.putText(
         frame,
         text,
@@ -167,13 +168,17 @@ def composite_canvas_on_camera(
     ink_layer: np.ndarray | None,
     *,
     alpha: float = 1.0,
+    has_ink: bool = True,
+    copy: bool = True,
 ) -> np.ndarray:
-    """Composite non-black ink pixels onto a copy of ``camera_frame_bgr``.
+    """Composite non-black ink pixels onto ``camera_frame_bgr``.
 
-    Never mutates ``camera_frame_bgr`` or ``ink_layer``.
+    When ``copy=True`` (default), returns a copy and never mutates
+    ``camera_frame_bgr`` or ``ink_layer``. Passing ``has_ink=False`` skips the
+    full-frame mask scan entirely.
     """
-    out = camera_frame_bgr.copy()
-    if ink_layer is None or ink_layer.size == 0 or out.size == 0:
+    out = camera_frame_bgr.copy() if copy else camera_frame_bgr
+    if not has_ink or ink_layer is None or ink_layer.size == 0 or out.size == 0:
         return out
 
     blend = float(np.clip(alpha, 0.0, 1.0))
@@ -186,18 +191,17 @@ def composite_canvas_on_camera(
     else:
         ink = ink_layer
 
-    mask = np.any(ink > 0, axis=2)
-    if not np.any(mask):
-        return out
+    # Fast SIMD non-black pixel mask (exact for any channel > 0).
+    b, g, r = cv2.split(ink)
+    mask = cv2.bitwise_or(cv2.bitwise_or(b, g), r)
 
     if blend >= 1.0:
-        out[mask] = ink[mask]
+        cv2.copyTo(ink, mask, out)
     else:
-        blended = (
-            blend * ink[mask].astype(np.float32)
-            + (1.0 - blend) * out[mask].astype(np.float32)
-        )
-        out[mask] = np.clip(np.round(blended), 0, 255).astype(np.uint8)
+        if cv2.countNonZero(mask) == 0:
+            return out
+        blended = cv2.addWeighted(ink, blend, out, 1.0 - blend, 0.0)
+        cv2.copyTo(blended, mask, out)
     return out
 
 
@@ -233,8 +237,16 @@ class AirCanvas:
 
         self.drawing: bool = False
         self.ink_layer: np.ndarray | None = np.zeros((height, width, 3), dtype=np.uint8)
+        self._has_ink: bool = False
         self._prev_point_px: tuple[int, int] | None = None
+        self._prev_raw_point_px: tuple[int, int] | None = None
+        self._prev_mid_px: tuple[float, float] | None = None
         self._last_timestamp_s: float | None = None
+
+    @property
+    def has_ink(self) -> bool:
+        """Whether at least one stroke segment has been drawn since creation/clear."""
+        return self._has_ink
 
     def ensure_size(self, width: int, height: int) -> bool:
         """Ensure ink layer matches (height, width); recreate and reset if changed."""
@@ -249,13 +261,16 @@ class AirCanvas:
             self.width = width
             self.height = height
             self.ink_layer = np.zeros((height, width, 3), dtype=np.uint8)
+            self._has_ink = False
             self.break_stroke()
             return True
         return False
 
     def break_stroke(self) -> None:
-        """Clear previous stroke point and timestamp so the next point starts fresh."""
+        """Clear previous stroke curve history and timestamp so the next point starts fresh."""
         self._prev_point_px = None
+        self._prev_raw_point_px = None
+        self._prev_mid_px = None
         self._last_timestamp_s = None
 
     def toggle_drawing(self) -> bool:
@@ -268,6 +283,7 @@ class AirCanvas:
         """Erase all ink on the persistent layer and break the active stroke."""
         if self.ink_layer is not None:
             self.ink_layer.fill(0)
+        self._has_ink = False
         self.break_stroke()
 
     def update_point(
@@ -301,14 +317,58 @@ class AirCanvas:
             int(np.clip(point_px[1], 0, self.height - 1)),
         )
         if self._prev_point_px is not None:
-            cv2.line(
-                self.ink_layer,
-                self._prev_point_px,
-                pt,
-                self.ink_color,
-                self.ink_thickness,
-                lineType=cv2.LINE_AA,
-            )
+            p1 = self._prev_point_px
+            mid = ((p1[0] + pt[0]) * 0.5, (p1[1] + pt[1]) * 0.5)
+            if self._prev_raw_point_px is None or self._prev_mid_px is None:
+                # Second point in stroke: draw smoothly from first point to midpoint.
+                mid_i = (int(round(mid[0])), int(round(mid[1])))
+                cv2.line(
+                    self.ink_layer,
+                    p1,
+                    mid_i,
+                    self.ink_color,
+                    self.ink_thickness,
+                    lineType=cv2.LINE_AA,
+                )
+            else:
+                # Third+ point in stroke: C1-smooth midpoint quadratic Bezier curve.
+                m0 = self._prev_mid_px
+                chord = math.hypot(mid[0] - m0[0], mid[1] - m0[1])
+                if chord < 2.0:
+                    cv2.line(
+                        self.ink_layer,
+                        (int(round(m0[0])), int(round(m0[1]))),
+                        (int(round(mid[0])), int(round(mid[1]))),
+                        self.ink_color,
+                        self.ink_thickness,
+                        lineType=cv2.LINE_AA,
+                    )
+                else:
+                    steps = min(16, max(4, int(math.ceil(chord / 4.0))))
+                    inv_steps = 1.0 / steps
+                    coords = np.empty((steps + 1, 1, 2), dtype=np.int32)
+                    m0x, m0y = m0
+                    p1x, p1y = float(p1[0]), float(p1[1])
+                    m1x, m1y = mid
+                    for i in range(steps + 1):
+                        t = i * inv_steps
+                        u = 1.0 - t
+                        uu = u * u
+                        ut2 = 2.0 * u * t
+                        tt = t * t
+                        coords[i, 0, 0] = int(round(uu * m0x + ut2 * p1x + tt * m1x))
+                        coords[i, 0, 1] = int(round(uu * m0y + ut2 * p1y + tt * m1y))
+                    cv2.polylines(
+                        self.ink_layer,
+                        [coords],
+                        isClosed=False,
+                        color=self.ink_color,
+                        thickness=self.ink_thickness,
+                        lineType=cv2.LINE_AA,
+                    )
+            self._has_ink = True
+            self._prev_raw_point_px = p1
+            self._prev_mid_px = mid
 
         self._prev_point_px = pt
         if self._last_timestamp_s is None or now >= self._last_timestamp_s:
@@ -338,7 +398,12 @@ class AirCanvas:
 
         use_camera_bg = background_bgr is not None
         if use_camera_bg:
-            preview = composite_canvas_on_camera(background_bgr, self.ink_layer)
+            preview = composite_canvas_on_camera(
+                background_bgr,
+                self.ink_layer,
+                has_ink=self._has_ink,
+                copy=True,
+            )
         elif self.ink_layer is not None:
             preview = self.ink_layer.copy()
         else:
@@ -472,5 +537,6 @@ class AirCanvas:
         if self.ink_layer is not None:
             self.ink_layer.fill(0)
         self.ink_layer = None
+        self._has_ink = False
         self.drawing = False
         self.break_stroke()

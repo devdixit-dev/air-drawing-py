@@ -217,3 +217,62 @@ def test_composite_canvas_on_camera_and_overlay_preview() -> None:
     assert np.array_equal(cam, cam_before)
     assert np.array_equal(canvas.ink_layer, ink_before)
     assert tuple(preview[60, 80]) == canvas.ink_color
+
+
+def test_has_ink_tracking_and_fast_composite_skip() -> None:
+    """AirCanvas.has_ink tracks blank state and composite_canvas_on_camera respects has_ink/copy."""
+    canvas = AirCanvas(width=160, height=120)
+    assert canvas.has_ink is False
+
+    canvas.toggle_drawing()
+    canvas.update_point((20, 20), timestamp_s=1.00)
+    assert canvas.has_ink is False  # single point draws no segment yet
+    canvas.update_point((80, 20), timestamp_s=1.04)
+    assert canvas.has_ink is True
+
+    canvas.clear()
+    assert canvas.has_ink is False
+
+    canvas.update_point((20, 20), timestamp_s=1.08)
+    canvas.update_point((80, 20), timestamp_s=1.12)
+    assert canvas.has_ink is True
+    canvas.ensure_size(200, 150)
+    assert canvas.has_ink is False
+
+    canvas.update_point((20, 20), timestamp_s=1.16)
+    canvas.update_point((80, 20), timestamp_s=1.20)
+    assert canvas.has_ink is True
+    canvas.discard()
+    assert canvas.has_ink is False
+
+    # Non-black fake ink is skipped when has_ink=False.
+    cam = np.full((60, 80, 3), 33, dtype=np.uint8)
+    non_black_ink = np.full((60, 80, 3), 255, dtype=np.uint8)
+    same = composite_canvas_on_camera(cam, non_black_ink, has_ink=False, copy=False)
+    assert same is cam
+    assert tuple(same[10, 10]) == (33, 33, 33)
+    copied = composite_canvas_on_camera(cam, non_black_ink, has_ink=False, copy=True)
+    assert copied is not cam
+    assert tuple(copied[10, 10]) == (33, 33, 33)
+
+
+def test_smooth_bezier_stroke_rounds_corner_and_resets_cleanly() -> None:
+    """Midpoint quadratic Bezier smooths sharp corners and resets cleanly on break_stroke."""
+    canvas = AirCanvas(width=300, height=300)
+    canvas.toggle_drawing()
+    canvas.update_point((100, 100), timestamp_s=1.00)
+    canvas.update_point((200, 100), timestamp_s=1.02)
+    canvas.update_point((200, 200), timestamp_s=1.04)
+
+    assert canvas.has_ink is True
+    assert canvas.ink_layer is not None
+    # Rounded Bezier curve passes through (188, 112), leaving sharp outer vertex (200, 100) black.
+    assert np.any(canvas.ink_layer[112, 188] > 0)
+    assert np.all(canvas.ink_layer[100, 200] == 0)
+
+    # Breaking stroke resets Bezier curve history so a distant single point draws no line.
+    canvas.clear()
+    assert canvas.has_ink is False
+    canvas.update_point((50, 250), timestamp_s=1.06)
+    assert np.all(canvas.ink_layer == 0)
+    assert canvas.has_ink is False

@@ -381,9 +381,10 @@ class SettingsPanel:
         view_state: Any,
         *,
         settings_button_only: bool = False,
+        in_place: bool = False,
     ) -> np.ndarray:
-        """Return a copied frame with toolbar buttons and optional Settings overlay."""
-        out = frame.copy()
+        """Draw toolbar buttons and optional Settings overlay onto a frame copy (or in-place)."""
+        out = frame if in_place else frame.copy()
         buttons: list[ButtonRect] = []
         self._render_toolbar(out, view_state, buttons)
         if self.is_open and not settings_button_only:
