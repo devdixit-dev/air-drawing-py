@@ -1,0 +1,8 @@
+.venv/
+.cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+captured_images/
+screen_recordings/
+settings.json
