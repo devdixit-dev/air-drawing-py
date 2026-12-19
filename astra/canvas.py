@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from annotations import draw_hands
-from motion import Motion, MotionTracker, Thumb
+from motion import Motion, MotionTracker, Thumb, drawing_point
 from shortcuts import DRAW_ACTIONS
 
 if TYPE_CHECKING:
@@ -54,6 +54,8 @@ class Canvas:
             return False
         if key == ord(" "):
             self.drawing = not self.drawing
+            # Don't smooth across the change in pen reach at the borders.
+            self.motion = None
             self.anchor = None
         elif key in (ord("v"), ord("V")):
             self.show_camera = not self.show_camera
@@ -76,9 +78,11 @@ class Canvas:
         if self.ink is None or self.ink.shape[:2] != (height, width):
             self.ink = np.zeros((height, width, 3), dtype=np.uint8)
             restart = True
-        if restart:
+        if restart or self.motion is None:
             self.motion = MotionTracker(width, height)
             self.anchor = None
+        if self.drawing and thumb is not None:
+            thumb = drawing_point(thumb)
         point = self.motion.update(thumb, now_ns)
         if point is None or not self.drawing or paused:
             self.anchor = None

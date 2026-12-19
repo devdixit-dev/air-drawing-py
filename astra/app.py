@@ -2,11 +2,13 @@
 
 import argparse
 import math
+import os
 import subprocess
 import sys
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 
 import copykitten
 import cv2
@@ -19,6 +21,28 @@ from shutter import PinchShutter
 from tracker import ThumbTracker
 
 WINDOW = "Astra | Air drawing"
+
+
+def open_window():
+    """Initialize the bundled X11-only Qt plugin without probing Wayland."""
+    plugins = Path(os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", "")) / "platforms"
+    if (
+        os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        and os.environ.get("DISPLAY")
+        and not os.environ.get("QT_QPA_PLATFORM")
+        and cv2.currentUIFramework() == "QT"
+        and (plugins / "libqxcb.so").is_file()
+        and not any(plugins.glob("*wayland*"))
+    ):
+        # Qt checks XDG_SESSION_TYPE on first window creation. Restore it
+        # immediately for the desktop picker, settings and launched apps.
+        session = os.environ.pop("XDG_SESSION_TYPE")
+        try:
+            cv2.namedWindow(WINDOW)
+        finally:
+            os.environ["XDG_SESSION_TYPE"] = session
+    else:
+        cv2.namedWindow(WINDOW)
 
 
 @dataclass(frozen=True)
@@ -132,6 +156,8 @@ def camera_loop(camera, tracker, seconds, controls):
             controls.notice,
             controls.recording_status(),
         )
+        if frames == 0:
+            open_window()
         cv2.imshow(WINDOW, view)
         if frames == 0:
             cv2.setMouseCallback(WINDOW, canvas.click)

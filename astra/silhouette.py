@@ -20,34 +20,47 @@ def _span(row: np.ndarray, x: int) -> tuple[int, float]:
 def _tip(mask: np.ndarray, contour: np.ndarray) -> tuple[float, float] | None:
     height, width = mask.shape
     left, top, w, h = cv2.boundingRect(contour)
-    # Restrict the search to a substantial shape emerging near the bottom.
-    if top < 2 or top + h < 0.8 * height or h < 0.24 * height:
-        return None
-    if left == 0 or left + w == width or w < 0.04 * height:
+    # A thumb approaching a bottom corner can lose both its base and one
+    # side. Require the visible part to have a rounded cap and a shaft.
+    side_clipped = left == 0 or left + w == width
+    bottom_clipped = top + h >= height - 2
+    cropped = bottom_clipped or side_clipped
+    min_height = 0.10 if cropped else 0.24
+    min_width = max(5, (0.02 if side_clipped else 0.04) * height)
+    if top + h < 0.8 * height or h < min_height * height or w < min_width:
         return None
 
     # Follow the shaft down from its highest point. A thumb can lean slightly
     # and broaden into a fist, so measure only the upper half of the shape.
     peak = contour[contour[:, 0, 1] == top, 0, 0]
-    x = float(np.mean(peak))
+    peak_x = x = float(np.mean(peak))
+    max_width = min(0.25 * height, (0.80 if cropped else 0.52) * h)
     spans = []
-    for fraction in (0.16, 0.33, 0.50):
+    for fraction in (0.17, 0.28, 0.40):
         row = mask[top + round(h * fraction)]
         breadth, x = _span(row, round(x))
-        if not 0.04 * height <= breadth <= min(0.25 * height, 0.52 * h):
+        if not min_width <= breadth <= max_width:
             return None
         spans.append((breadth, x))
 
     widths, centers = zip(*spans)
-    if min(widths) < 0.6 * max(widths) or abs(centers[-1] - centers[0]) > max(widths):
+    # A shaft leaning in from a side can be much narrower at its cut end.
+    min_ratio = 0.42 if side_clipped else 0.55
+    if (
+        min(widths) < min_ratio * max(widths)
+        or abs(centers[-1] - centers[0]) > max(widths)
+    ):
         return None
 
     # A rounded end narrows near the apex. Reject straight-edged objects.
     diameter = widths[0]
-    cap = mask[top + max(1, round(0.06 * diameter))]
-    cap_width, tip_x = _span(cap, round(centers[0]))
+    cap = mask[top + (0 if top == 0 else max(1, round(0.06 * diameter)))]
+    cap_width, tip_x = _span(cap, round(peak_x))
     if not 0 < cap_width < 0.88 * diameter:
         return None
+    if side_clipped:
+        # The midpoint of a sliced shaft is biased away from the border.
+        tip_x = peak_x
     return tip_x, top + 0.15 * diameter
 
 

@@ -139,3 +139,16 @@ def test_screen_recording_hides_and_preserves_canvas_and_toolbar_works():
     for left, top, right, bottom, action in c.buttons:
         c.click(cv2.EVENT_LBUTTONUP, (left + right) // 2, (top + bottom) // 2, 0, None)
         assert c.clicked == action
+
+
+def test_draw_edge_assist_does_not_change_move_or_draw_on_mode_switch():
+    c = Canvas()
+    thumb = (0.96, 0.87, -0.2)
+    assert c.update(thumb, 0, SIZE).pixel == (613, 417)
+    c.handle_key(32)
+    assert c.update(thumb, 30 * MS, SIZE).pixel == (639, 479)
+    assert not c.ink.any()
+    c.handle_key(32)
+    assert c.update(thumb, 60 * MS, SIZE).pixel == (613, 417)
+    c.handle_key(32)
+    assert c.update((0.5, 0.5, 0), 90 * MS, SIZE).pixel == (320, 240)

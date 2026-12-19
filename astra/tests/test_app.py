@@ -56,7 +56,8 @@ def test_controls_during_loss_and_quit(desktop):
     for index in (0, 4):
         np.testing.assert_array_equal(previews[index][HEADER : HEADER + 480], mirrored)
     # Ink survives loss on the same camera view. Clearing restores the clean feed.
-    np.testing.assert_array_equal(previews[2][HEADER + 48, 109], TEXT)
+    # At y=0.10, Draw mode extends the pen toward the top edge.
+    np.testing.assert_array_equal(previews[2][HEADER + 39, 109], TEXT)
     assert not np.array_equal(previews[3][HEADER : HEADER + 480], mirrored)
     np.testing.assert_array_equal(source[:, 0, :], np.tile((12, 45, 78), (480, 1)))
 
@@ -239,3 +240,25 @@ def test_save_failure_preserves_existing_file_and_still_copies(monkeypatch, tmp_
     copy.side_effect = OSError("Clipboard unavailable")
     assert app.capture_photo(frame) == "Save and copy failed"
     assert blocked.read_bytes() == b"existing file"
+
+
+def test_x11_only_qt_window_restores_wayland_environment(tmp_path, monkeypatch):
+    import os
+
+    plugins = tmp_path / "platforms"
+    plugins.mkdir()
+    (plugins / "libqxcb.so").touch()
+    monkeypatch.setenv("QT_QPA_PLATFORM_PLUGIN_PATH", str(tmp_path))
+    monkeypatch.setenv("DISPLAY", ":77")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setattr(cv2, "currentUIFramework", lambda: "QT")
+    sessions = []
+    monkeypatch.setattr(
+        cv2, "namedWindow", lambda name: sessions.append(os.getenv("XDG_SESSION_TYPE"))
+    )
+    app.open_window()
+    assert os.environ["XDG_SESSION_TYPE"] == "wayland"
+    monkeypatch.setenv("QT_QPA_PLATFORM", "wayland")
+    app.open_window()
+    assert sessions == [None, "wayland"]

@@ -91,3 +91,36 @@ def test_local_model_and_cropped_thumb_recovery():
     frame.fill(0)
     cv2.ellipse(frame, (300, 270), (140, 190), 0, 0, 360, color, -1)
     assert upright_tip(frame) is None
+
+
+def test_cropped_thumbs_at_all_four_corners_reach_canvas_edges():
+    from canvas import Canvas
+
+    for x, edge_x in [(8, 0), (631, 639)]:
+        for y, edge_y in [(8, 0), (418, 479)]:
+            frame = np.zeros((480, 640, 3), np.uint8)
+            cv2.line(frame, (x, y + 21), (x, 480), (95, 112, 160), 42)
+            tip = upright_tip(frame)
+            assert tip is not None and tip[2] is None
+            assert abs(tip[0] * 639 - x) < 8
+            assert abs(tip[1] * 479 - y) < 10
+            canvas = Canvas()
+            canvas.handle_key(32)
+            canvas.update((0.5, 0.5, None), 0, (640, 480))
+            for i in range(1, 21):
+                p = canvas.update(tip, 30_000_000 * i, (640, 480))
+            assert p.pixel == (edge_x, edge_y)
+            assert canvas.ink[edge_y, edge_x].any()
+
+
+def test_corner_fallback_rejects_rectangles_noise_and_ambiguous_tips():
+    frame = np.zeros((480, 640, 3), np.uint8)
+    color = (95, 112, 160)
+    cv2.rectangle(frame, (605, 390), (639, 479), color, -1)
+    assert upright_tip(frame) is None
+    frame.fill(0)
+    cv2.circle(frame, (630, 472), 6, color, -1)
+    assert upright_tip(frame) is None
+    for x in (8, 631):
+        cv2.line(frame, (x, 420), (x, 480), color, 42)
+    assert upright_tip(frame) is None

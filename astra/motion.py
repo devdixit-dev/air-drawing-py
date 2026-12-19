@@ -24,6 +24,24 @@ def project(thumb: Thumb, width: int, height: int) -> tuple[float, float]:
     return min(1, max(0, u)) * (width - 1), min(1, max(0, v)) * (height - 1)
 
 
+def drawing_point(thumb: Thumb) -> Thumb:
+    """Extend the pen's reach at the edges without moving camera landmarks."""
+    x, y, z = thumb
+
+    def edge(distance: float, band: float, margin: float) -> float:
+        # Leave the center unchanged. The extra reach grows smoothly from
+        # zero at the start of the band to the full margin at the border.
+        if distance >= band:
+            return distance
+        progress = (band - distance) / (band - margin)
+        return max(0.0, distance - margin * progress**2)
+
+    # An upright thumb needs more room for its base at the bottom.
+    x = edge(x, 0.10, 0.05) if x < 0.5 else 1 - edge(1 - x, 0.10, 0.05)
+    y = edge(y, 0.15, 0.06) if y < 0.5 else 1 - edge(1 - y, 0.30, 0.14)
+    return x, y, z
+
+
 @dataclass(frozen=True)
 class Motion:
     x: float

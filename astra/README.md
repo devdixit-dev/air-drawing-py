@@ -93,6 +93,20 @@ leaves and the other stays visible, the cursor switches to it and starts a
 separate stroke. To choose again, lower both hands and raise one first.
 The cursor is smoothed, so it can lag slightly behind the raw fingertip dot.
 
+### Drawing into a corner
+
+In **Draw** mode the pen moves a little farther than your thumb near the
+edges. It reaches the left and right borders with about 5% of the frame to
+spare, the top with 6% and the bottom with 14%. Watch the ring and keep the
+rounded tip visible. You can finish a stroke before your hand leaves the
+camera view. The center, Move mode, fingertip labels, pinch detection and
+saved camera images keep their original coordinates.
+
+If the hand model loses the palm near a side or bottom edge, Astra can also
+estimate a partially cropped upright thumb. A fully hidden fingertip cannot
+be tracked reliably. If the ring disappears, move back into view and keep
+the thumb separate from nearby objects.
+
 For the clearest labels, spread your fingers and leave space between hands.
 MediaPipe can estimate positions for folded and hidden fingers, so the tip
 count does not measure how many fingers are raised. Handedness can also be
@@ -174,7 +188,8 @@ OpenCV 5.1.0. The app requests 640 × 480 and uses the actual frame dimensions.
 
 | Check | Result |
 | --- | --- |
-| Automated tests | 30 passed across drawing, mode switching, camera preview, finger detection, photos, gestures, stored mappings, recording controls and cleanup |
+| Automated tests | 34 passed across drawing, corner tracking, mode switching, camera preview, finger detection, photos, gestures, stored mappings, recording controls and cleanup |
+| Corner drawing | The [MediaPipe thumbs-up sample](https://storage.googleapis.com/mediapipe-assets/thumb_up.jpg) translated toward each corner produced ink on all four corner pixels of a 640 × 480 canvas in a virtual window |
 | Screen recording | Decoded a moving virtual desktop capture and a private PipeWire test stream using a simulated portal |
 | Settings | Saved and reloaded a pinky shortcut and launched a test executable once during a held pinch |
 | Photo clipboard on a virtual Linux display | One simulated pinch across nine frames produced one copy. A separate GTK app pasted the exact mirrored image after Astra exited. |
@@ -187,7 +202,7 @@ OpenCV 5.1.0. The app requests 640 × 480 and uses the actual frame dimensions.
 To repeat the timing check, run `python app.py --seconds 60`. Timing includes
 capture, inference, drawing and display after model and camera initialization.
 
-**Untested** — live desktop sharing through the actual picker, live pinches, two-hand and cropped-thumb tracking, controlled front and side views, real-hand drawing accuracy,
+**Untested** — live desktop sharing through the actual picker, live pinches, two-hand and cropped-thumb tracking, corner accuracy with a live webcam, controlled front and side views, real-hand drawing accuracy,
 and platforms other than the tested Linux desktop. To compare views, run
 `python app.py --seconds 20` twice. Draw the same large circle with the palm
 facing the camera, then partly sideways, keeping lighting and distance fixed.
