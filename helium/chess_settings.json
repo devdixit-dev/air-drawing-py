@@ -1,0 +1,15 @@
+{
+  "input_source": "camera",
+  "player_color": "white",
+  "board_region": null,
+  "camera_index": 0,
+  "stockfish_path": "",
+  "search_depth": 3,
+  "engine_time_s": 0.4,
+  "poll_interval_s": 0.6,
+  "auto_analyze": true,
+  "popup_always_on_top": true,
+  "show_board_diagram": true,
+  "record_session": false,
+  "recordings_dir": "recordings"
+}

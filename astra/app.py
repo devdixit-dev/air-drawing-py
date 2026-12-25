@@ -1,4 +1,4 @@
-"""Desktop entry point for Astra air drawing."""
+"""Desktop entry point for Astra air drawing and chess coach."""
 
 import argparse
 import math
@@ -131,6 +131,8 @@ def camera_loop(camera, tracker, seconds, controls):
         frame = cv2.flip(frame, 1)
         thumb = tracker.detect(frame, now)
         controls.poll()
+        if controls.chess_requested:
+            raise OpenChess
         if controls.dialog is None:
             action = shutter.update(
                 tracker.hands, (width, height), now, controls.bindings,
@@ -206,19 +208,36 @@ def run(camera_index: int = 0, seconds: float | None = None) -> RunStats:
             cv2.destroyAllWindows()
 
 
+class OpenChess(Exception):
+    """Leave the camera loop and release its resources before opening chess."""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--camera", type=int, default=0, help="Webcam index (default 0)"
     )
     parser.add_argument("--seconds", type=float, help="Stop after this many seconds")
+    parser.add_argument(
+        "--chess",
+        action="store_true",
+        help="Open the chess coach without starting air drawing",
+    )
     args = parser.parse_args()
     if args.seconds is not None and (
         not math.isfinite(args.seconds) or args.seconds <= 0
     ):
         parser.error("--seconds must be positive and finite")
     try:
-        print(run(args.camera, args.seconds))
+        if not args.chess:
+            try:
+                print(run(args.camera, args.seconds))
+                return 0
+            except OpenChess:
+                pass
+        from chess_coach import main as coach
+
+        coach(args.camera)
     except (RuntimeError, OSError, ValueError, cv2.error) as error:
         print(f"Astra: {error}", file=sys.stderr)
         return 1

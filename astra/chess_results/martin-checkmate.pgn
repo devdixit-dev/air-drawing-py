@@ -1,0 +1,11 @@
+[Event "Astra live bot test"]
+[Site "https://www.chess.com/game/computer/3356659492"]
+[Date "2026.12.25"]
+[Round "?"]
+[White "Astra (Stockfish 17.1)"]
+[Black "Martin"]
+[Result "1-0"]
+[BlackElo "250"]
+[Termination "checkmate"]
+
+1. e4 Nf6 2. e5 Nd5 3. Nf3 g6 4. c4 Bh6 5. cxd5 f6 6. exf6 O-O 7. Nc3 Rxf6 8. d4 e5 9. Bxh6 Rf5 10. dxe5 g5 11. Bd3 Rf7 12. Nxg5 Rf6 13. exf6 Qxf6 14. Qh5 Qe5+ 15. Kf1 c6 16. Qf7+ Kh8 17. Qxh7# 1-0

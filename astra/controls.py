@@ -11,6 +11,7 @@ from shortcuts import DEFAULTS, ROOT, launch_app, load_settings
 class Controls:
     def __init__(self):
         self.dialog = None
+        self.chess_requested = False
         self.recorder = None
         self.launches = []
         self.phase = ""
@@ -75,6 +76,11 @@ class Controls:
             if code == 0:
                 self.report("Settings saved")
                 self.reload()
+            elif code == 3:
+                if self.phase:
+                    self.report("Stop recording first")
+                else:
+                    self.chess_requested = True
             elif code != 2:
                 self.report("Settings unavailable")
         for child in self.launches.copy():

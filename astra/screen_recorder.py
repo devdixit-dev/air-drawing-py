@@ -81,15 +81,28 @@ def request(bus, method, signature, args, options):
     return response[1]
 
 
-def record(source, bus=None, session=None):
+def record(source, bus=None, session=None, *, chess_feed=False):
     """Encode the selected source until the app closes stdin or sharing ends."""
     OUTPUT.mkdir(exist_ok=True)
     prefix = datetime.now().strftime("screen_%Y%m%d_%H%M%S_")
-    pipeline = Gst.parse_launch(
+    raw = (
         source + " ! queue max-size-buffers=4 leaky=downstream ! videoconvert "
-        "! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 "
+        "! video/x-raw,format=I420"
+    )
+    video = (
+        " ! vp8enc deadline=1 cpu-used=8 threads=4 "
         "target-bitrate=6000000 keyframe-max-dist=60 ! webmmux ! filesink name=output"
     )
+    if chess_feed:
+        # The portal grants a single source. Keep recording at its native
+        # cadence and deliver a separate low-rate feed to the board tracker.
+        raw += (
+            " ! tee name=split split. ! queue leaky=downstream max-size-buffers=2 "
+            "! videorate drop-only=true max-rate=8 "
+            "! jpegenc quality=92 ! appsink name=analysis sync=false "
+            "max-buffers=1 drop=true wait-on-eos=false split. ! queue"
+        )
+    pipeline = Gst.parse_launch(raw + video)
     with tempfile.NamedTemporaryFile(
         dir=OUTPUT, prefix=prefix, suffix=".webm", delete=False
     ) as f:
@@ -125,7 +138,24 @@ def record(source, bus=None, session=None):
             and not started
         ):
             started = True
-            print("recording", flush=True)
+            if not chess_feed:
+                print("recording", flush=True)
+
+    def deliver():
+        sample = sink.emit("try-pull-sample", 0)
+        if sample is not None:
+            buffer = sample.get_buffer()
+            data = buffer.extract_dup(0, buffer.get_size())
+            try:
+                sys.stdout.buffer.write(len(data).to_bytes(4, "big") + data)
+                sys.stdout.buffer.flush()
+            except BrokenPipeError:
+                return stop()
+        return not stopping
+
+    if chess_feed:
+        sink = pipeline.get_by_name("analysis")
+        GLib.timeout_add(90, deliver)
 
     messages = pipeline.get_bus()
     messages.add_signal_watch()
@@ -192,7 +222,12 @@ def main():
         target = f"path={int(node)}"
         if "pipewire-serial" in properties:
             target = f"target-object={int(properties['pipewire-serial'])}"
-        record(f"pipewiresrc fd={fd} {target} do-timestamp=true", bus, session)
+        record(
+            f"pipewiresrc fd={fd} {target} do-timestamp=true",
+            bus,
+            session,
+            chess_feed="--chess" in sys.argv,
+        )
     finally:
         try:
             bus.call_sync(

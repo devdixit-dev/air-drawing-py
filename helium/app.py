@@ -1283,6 +1283,11 @@ def _parse_args() -> argparse.Namespace:
         help="Open interactive CLI to edit custom gesture shortcuts and exit.",
     )
     parser.add_argument(
+        "--chess",
+        action="store_true",
+        help="Launch the Chess Move Analyzer popup instead of Air Drawing.",
+    )
+    parser.add_argument(
         "--capture-dir",
         type=Path,
         default=None,
@@ -1339,6 +1344,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
+    if args.chess:
+        import chess_app
+
+        chess_app.main([])
+        return
     if args.configure:
         run_configure_cli(args.settings)
         return

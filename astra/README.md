@@ -1,10 +1,58 @@
-# Astra air drawing
+# Astra
+
+## Chess coach
+
+From the `astra` folder, start the coach directly with
+
+```sh
+.venv/bin/python app.py --chess
+```
+
+Alternatively, in air drawing, stop any recording and press **S**. Choose the
+source and click **Open chess**. This exits drawing and releases its camera.
+
+1. Choose **Screen recording** or **Camera**, your playing color and the
+   color at the bottom of the image. For a new game, leave **Starting FEN**
+   empty and set up the coach before White moves. For an existing game,
+   paste the current position in Forsyth–Edwards Notation (FEN), including
+   whose turn it is.
+2. Click **Set up board**. For screen recording, select the game window in
+   the desktop picker. Recording starts on sharing and saves a silent WebM
+   in `screen_recordings/`. Sharing an entire monitor includes other visible
+   windows and the popup. Keep the popup away from the board. For camera
+   input, mount the camera above the board with even lighting and all squares
+   in view. The unmirrored camera frames stay in memory. To select another
+   camera, add `--camera 1` to the launch command.
+3. Screen mode tries to locate the board automatically. Check the grid in
+   the still preview. If the grid is incorrect, choose **Reset corners**.
+   For a missing grid or a camera board, click the outer corners of the
+   playable squares clockwise from the top left. **Refresh** takes another
+   preview.
+4. Click **Start analysis**. The floating window shows Stockfish's suggested
+   move on your turn, with the piece and starting and ending squares. It waits
+   while the opponent plays. Make each move yourself. **Stop** ends capture
+   and returns to settings.
+
+Astra tracks one legal move at a time by comparing the squares that change.
+Keep the board fixed, move the pointer or your hand clear, and let each
+move settle. It cannot identify an arbitrary starting position from an image.
+If moves were missed, select **Correct position** and enter moves such as
+`e4 e5`, a promotion such as `a7a8q`, or the current FEN. Use `undo` to
+remove the last tracked move or `sync` to refresh the image when the tracked
+position is already correct. Recalibrate after resizing or rotating the board.
+
+Use the coach for practice or games where engine assistance is allowed.
+Stockfish searches locally for about 0.65 seconds per suggestion. It cannot
+guarantee a win. Glare, obstructions and fast moves may cause tracking errors.
+Your input and color choices are stored in `chess_settings.json`.
+
+## Air drawing
 
 Draw directly over one mirrored webcam view. The dot follows your thumb.
 Show one or both hands to see **Thumb, Index, Middle, Ring and Pinky** labels.
 Use the toolbar under the video or the keyboard shortcuts below.
 
-## Run
+### Run
 
 From this folder on the configured Ubuntu desktop, run the following command.
 
@@ -160,8 +208,21 @@ python -m pip check
 python app.py
 ```
 
-The dependency list pins the
-tested Linux environment. Keep only one desktop OpenCV package installed.
+The dependency list pins the tested Linux environment. Keep only one desktop
+OpenCV package installed.
+
+Chess mode also needs a Python build with Tkinter and a local Stockfish
+executable. The configured machine has Stockfish in the ignored virtual
+environment. To install it locally on a fresh Ubuntu checkout with the
+Ubuntu repositories enabled, run these commands from `astra`.
+
+```sh
+mkdir -p .venv/stockfish
+(cd .venv/stockfish && apt download stockfish && dpkg-deb -x stockfish_*.deb .)
+```
+
+You can also set `ASTRA_STOCKFISH` to the absolute path of an existing engine
+executable. Astra also checks the shell search path and `/usr/games/stockfish`.
 
 The pretrained [Google MediaPipe Hand Landmarker model](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task)
 is included as `hand_landmarker.task` beside `tracker.py`. If missing, download it
@@ -181,14 +242,18 @@ photo available after exit without keeping the camera open.
 
 With the environment activated, run `python -m pytest -q`. The suite runs
 without a webcam or display. It uses synthetic coordinates and camera input,
-plus real local inference on blank frames.
+plus real local inference on blank frames. The chess mate test uses Stockfish.
 
 Tested on Ubuntu 26.04.1 LTS, x86-64, Python 3.11.15, MediaPipe 1.5.0 and
 OpenCV 5.1.0. The app requests 640 × 480 and uses the actual frame dimensions.
 
 | Check | Result |
 | --- | --- |
-| Automated tests | 34 passed across drawing, corner tracking, mode switching, camera preview, finger detection, photos, gestures, stored mappings, recording controls and cleanup |
+| Automated tests | 54 passed, including 20 chess cases covering automatic board detection, last-move highlights, checkmate badges, legal moves, both orientations, camera noise, manual correction, engine output, capture and settings |
+| Live Chess.com bot game | White won against Martin (250) with 17. Qxh7#. See the [result screenshot](chess_results/martin-checkmate.png) and [PGN](chess_results/martin-checkmate.pgn). |
+| Popup replay | Located the board on the recorded desktop and tracked the first 27 half-moves from captured frames. The full 33 half-moves were also tested with generated frames. |
+| Chess popup and recording | Tracked five moves on a virtual display and decoded the WebM. Tested the popup with generated boards and the local engine. |
+| Chess camera simulation | Followed 15 moves with simulated perspective and vibration, including captures and castling |
 | Corner drawing | The [MediaPipe thumbs-up sample](https://storage.googleapis.com/mediapipe-assets/thumb_up.jpg) translated toward each corner produced ink on all four corner pixels of a 640 × 480 canvas in a virtual window |
 | Screen recording | Decoded a moving virtual desktop capture and a private PipeWire test stream using a simulated portal |
 | Settings | Saved and reloaded a pinky shortcut and launched a test executable once during a held pinch |
@@ -202,7 +267,12 @@ OpenCV 5.1.0. The app requests 640 × 480 and uses the actual frame dimensions.
 To repeat the timing check, run `python app.py --seconds 60`. Timing includes
 capture, inference, drawing and display after model and camera initialization.
 
-**Untested** — live desktop sharing through the actual picker, live pinches, two-hand and cropped-thumb tracking, corner accuracy with a live webcam, controlled front and side views, real-hand drawing accuracy,
+For the live bot game, a temporary test driver used a GNOME screen and pointer
+session to play the coach's suggestions. Tracking was corrected during the
+game when highlights interfered. The site's result and an independent PGN
+replay confirmed the final move. The regular coach provides suggestions only.
+
+**Untested** — chess with a physical board and camera, live pinches, two-hand and cropped-thumb tracking, corner accuracy with a live webcam, controlled front and side views, real-hand drawing accuracy,
 and platforms other than the tested Linux desktop. To compare views, run
 `python app.py --seconds 20` twice. Draw the same large circle with the palm
 facing the camera, then partly sideways, keeping lighting and distance fixed.

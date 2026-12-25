@@ -8,12 +8,19 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, Gtk
 
-from shortcuts import ACTIONS, DEFAULTS, load_settings, save_settings
+from shortcuts import (
+    ACTIONS,
+    DEFAULTS,
+    chess_options,
+    load_settings,
+    save_chess_options,
+    save_settings,
+)
 
 
 class Settings(Gtk.Dialog):
     def __init__(self):
-        super().__init__(title="Astra  /  Gesture settings")
+        super().__init__(title="Astra  /  Settings")
         self.set_default_size(570, -1)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_border_width(14)
@@ -23,6 +30,18 @@ class Settings(Gtk.Dialog):
         ).get_style_context().add_class("suggested-action")
         box = self.get_content_area()
         box.set_spacing(12)
+        chess_row = Gtk.Box(spacing=12)
+        chess_row.add(Gtk.Label(label="Chess coach", xalign=0))
+        self.source = Gtk.ComboBoxText(hexpand=True)
+        self.source.append("screen", "Screen recording")
+        self.source.append("camera", "Camera")
+        self.source.set_active_id(chess_options()["source"])
+        chess_row.add(self.source)
+        launch = Gtk.Button(label="Open chess")
+        launch.connect("clicked", lambda *_: self.response(3))
+        chess_row.add(launch)
+        box.add(chess_row)
+        box.add(Gtk.Separator())
         heading = Gtk.Label(xalign=0)
         heading.set_markup('<span size="x-large" weight="bold">Pinch shortcuts</span>')
         box.add(heading)
@@ -103,13 +122,19 @@ class Settings(Gtk.Dialog):
         save_settings(
             {name: combo.get_active_id() for name, combo in self.choices.items()}
         )
+        save_chess_options(dict(chess_options(), source=self.source.get_active_id()))
 
 
 def main():
     dialog = Settings()
     try:
-        while dialog.run() == Gtk.ResponseType.OK:
+        while (response := dialog.run()) in (Gtk.ResponseType.OK, 3):
             try:
+                if response == 3:
+                    save_chess_options(
+                        dict(chess_options(), source=dialog.source.get_active_id())
+                    )
+                    return 3
                 dialog.commit()
                 return 0
             except (ValueError, OSError) as error:

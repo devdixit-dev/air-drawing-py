@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Chess Helper</string>
+    <string name="notification_channel_name">Chess Analysis</string>
+    <string name="notification_channel_description">Live background chessboard capture and move suggestions.</string>
+    <string name="notification_title">Chess Helper Running</string>
+    <string name="default_server_url">http://10.0.2.2:8765</string>
+    <string name="fair_play_notice">For offline analysis, study, and puzzles only.</string>
+</resources>

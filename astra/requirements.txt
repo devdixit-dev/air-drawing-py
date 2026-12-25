@@ -1,6 +1,7 @@
 absl-py==2.5.1
 certifi==2026.11.20
 cffi==2.1.1
+chess==2.0.0
 contourpy==1.3.3
 copykitten==2.1.0
 cycler==0.12.1

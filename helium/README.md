@@ -6,14 +6,17 @@ Local, privacy-first desktop air drawing driven by MediaPipe hand tracking (`num
 
 - **OS:** Ubuntu 26.04.1 LTS (Resolute Raccoon), Linux `7.0.0-48-generic` `x86_64`
 - **Python:** CPython `3.11.15` (64-bit ELF) at `.venv/` (created with `uv 0.11.8`)
-- **Key Packages** (pinned in [`requirements.txt`](requirements.txt), 23 packages total):
+- **Key Packages** (pinned in [`requirements.txt`](requirements.txt), 26 packages total):
   - `mediapipe==1.5.0`
   - `numpy==2.4.6`
   - `pytest==9.2.0`
   - `opencv-contrib-python==5.1.0.95` (single desktop OpenCV build, GUI: `QT5 5.15.19`)
+  - `python-chess==1.999` (`chess==1.11.2`)
+  - `mss==10.2.0`
+  - `PIL==13.0.0`, `tkinter` (`tk==9.0`)
 - **Model:** `hand_landmarker.task` (`7,819,105` bytes / `7.45 MiB`, zip containing `hand_detector.tflite` and `hand_landmarks_detector.tflite`)
 - **Detected host devices/display:** `/dev/video0`, `/dev/video1`, `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0`, `XDG_SESSION_TYPE=wayland`
-- **Clipboard utilities on this host:** `wl-copy`, `wl-paste`, `xclip`, and `xsel` are **not installed**. Pinch-to-photo capture works and shows a graceful toast error until a tool is installed (`sudo apt install wl-clipboard` recommended for Wayland, or `xclip` for X11).
+- **Optional host binaries not installed:** `wl-copy`, `wl-paste`, `xclip`, `xsel` (clipboard copy), `stockfish` (chess engine falls back to built-in AlphaBeta), `grim` (Wayland screen grab fallback), and `ffmpeg`.
 
 > **OpenCV note:** Keep **exactly one** desktop OpenCV package installed (`opencv-python` or `opencv-contrib-python`). Do not install `opencv-python-headless` or `opencv-contrib-python-headless` alongside it, as duplicate or headless builds break `cv2.imshow` / window management.
 
@@ -91,8 +94,30 @@ Configure custom finger-pair shortcuts interactively without opening the webcam:
 - `--capture-dir`: Directory where pinched photos are saved as PNG files (default: `settings.json` / `helium/captured_images`).
 - `--recordings-dir`: Directory where clean camera videos are saved (default: `settings.json` / `helium/recordings`).
 - `--no-camera-preview`: Start in `canvas-only` view (cycle views anytime with `V`).
+- `--inference-width`: Optional MediaPipe inference copy width (default: `0` = full resolution `640×480`; pass `320` on slow CPUs).
+- `--num-hands`: Maximum hands tracked simultaneously — `1` or `2` (default: `2`).
+- `--fps`: Requested webcam capture FPS (default: `60`).
+- `--no-low-light-boost`: Disable automatic dark-room gamma `0.55` boost on the inference copy.
+- `--chess`: Launch the Chess Move Analyzer popup (`chess_app.py`) instead of Air Drawing.
 
-### 3. Run tests
+### 3. Chess Move Analyzer Popup
+
+```bash
+.venv/bin/python chess_app.py
+# or:
+.venv/bin/python app.py --chess
+```
+
+Optional flags: `--source {screen,camera}`, `--color {white,black}`, `--camera <idx>`, `--settings <path>`, `--fen <fen>`.
+
+- **Exact 2 input modes (configurable in the `Settings` dialog):**
+  - **Screen Recording (`"screen"`):** `mss` → `PIL.ImageGrab` → `grim` fallback (crops to `board_region` if set). On Wayland without XWayland/`grim`, shows an actionable hint to switch to Camera mode, install `grim`, or run under XWayland.
+  - **Captured by Camera (`"camera"`):** OpenCV webcam (`BUFFERSIZE=1`) with automatic board quad detection/warping and clamped region crop.
+- **Engine:** Auto-detects `stockfish` (`stockfish_path`, `PATH`, `/usr/games/stockfish`, `/usr/local/bin/stockfish`) and falls back cleanly to the built-in `AlphaBetaEngine` (negamax + alpha-beta + quiescence + MVV-LVA + piece-square tables, side-to-move POV, depth-3 startpos in ~`47 ms`). `stockfish` is not installed on this host, so the built-in engine runs automatically.
+- **Popup UI:** Dark-theme always-on-top Tkinter window with source & engine badges, big SAN move + coordinates + eval + reason + PV line, mini 8×8 Unicode board diagram with green arrow and high-contrast piece glyphs, `Analyze` / `Pause` / `Undo` / `Reset` / `Settings` buttons, `Select Region` (reuses active capture to avoid Linux V4L2 camera lock), `Set FEN` + `Apply FEN`, and optional session recording (`chess_settings.json`).
+- **Fair-play note:** Intended strictly for **offline/local analysis, learning, and puzzles** — do not use during rated online games or against live opponents where engine assistance is prohibited.
+
+### 4. Run tests
 
 ```bash
 .venv/bin/python -m pytest -v
@@ -113,7 +138,7 @@ Keyboard input is processed on every frame, **even when no hand is visible**:
 | `S` / `s` | Toggle the interactive in-window Settings panel (also clickable via the always-visible `[S Settings]` toolbar button) |
 | `Q` / `q` or `Escape` | Exit cleanly (stops any active recording, releases camera/model/canvas/windows) |
 | `Window close (X)` | Checked after `imshow` + `waitKey(1)` via `is_window_closed()` (guards `cv2.error` for OpenCV 5.1.0 QT5 `NULL guiReceiver`); exits cleanly |
-| `Pinch Thumb + Index` | In `draw`/`photo` modes: clicks a clean mirrored photo (`captured_images/` + clipboard). In `record` mode: toggles clean camera recording on/off. |
+| `Pinch Thumb + Index` | Strictly mode-gated: ignored in **`draw`** mode (no capture/record/flash/toast/connector); clicks clean photo in **`photo`** mode; toggles clean recording in **`record`** mode. Switching modes while pinched waits for release before firing. |
 
 ## Modes, Clean Recording & Custom Shortcuts
 
@@ -192,15 +217,20 @@ Pinching `Thumb` (landmark `4`) and `Index` (landmark `8`) together on either de
 | File | Responsibility |
 | --- | --- |
 | [`demo.py`](demo.py) | Minimal first-run cursor-only blank canvas demo (`VIDEO` mode, `num_hands=1`, single horizontal flip, landmark `4` dot, QT5-safe `is_window_closed()` guard after `imshow` + `waitKey(1)`, `finally` cleanup). |
-| [`tracker.py`](tracker.py) | `ThumbTracker` wrapping MediaPipe `HandLandmarker` in `VIDEO` mode (default `num_hands=2`, UI-free). Defines `FINGER_TIP_INDICES` (`4, 8, 12, 16, 20`) and frozen `HandDetection`. Shared `_run_detection()` converts `BGR -> RGB` and enforces strictly increasing ms timestamps; `detect_hands()` returns all detected hands with named fingertips and handedness; `detect()` remains backward-compatible returning the primary `Thumb` `(x, y, z)` or `None`. Supports DI (`landmarker` / `landmarker_factory`) and context manager cleanup. |
-| [`motion.py`](motion.py) | Pure NumPy/stdlib motion module (no camera, MediaPipe, or OpenCV dependency). Implements exponential smoothing (`alpha=0.35`), edge-clipped pixel mapping, `< 2.0 px` `"still"` threshold, 8-way positive-y-down direction labels, speed in `px/s` (skipped for first point or `dt <= 0`), reset on loss or gap `> 0.2 s`, separate wrist-relative `depth_z`, rolling `FPSTracker`, generalized `FingerPairDetector`, and `PinchDetector` (`Thumb+Index`, `32 px` / `48 px` / `1.0 s`). |
+| [`tracker.py`](tracker.py) | `ThumbTracker` wrapping MediaPipe `HandLandmarker` in `VIDEO` mode (default `num_hands=2`, UI-free, full-res default with optional `inference_width`, tuned low-light confidence thresholds `0.35 / 0.35 / 0.30`, and SIMD `maybe_boost_low_light()` gamma `0.55` lift on the inference copy only). Defines `FINGER_TIP_INDICES` (`4, 8, 12, 16, 20`) and frozen `HandDetection`. |
+| [`motion.py`](motion.py) | Pure NumPy/stdlib motion module (no camera, MediaPipe, or OpenCV dependency). Implements exponential smoothing (`alpha=0.35`), low-lag `adaptive_alpha()` / `MotionTracker(adaptive_smoothing=True)` (ramps up to `0.92` on fast sweeps), edge-clipped pixel mapping, `< 2.0 px` `"still"` threshold, 8-way positive-y-down direction labels, speed in `px/s` (skipped for first point or `dt <= 0`), reset on loss or gap `> 0.2 s`, separate wrist-relative `depth_z`, rolling `FPSTracker`, generalized `FingerPairDetector`, and `PinchDetector`. |
 | [`clipboard.py`](clipboard.py) | PNG encoding (`encode_image_png`), memory-only clipboard piping (`copy_image_to_clipboard` via `wl-copy` on Wayland / `xclip` on X11 with timeout/error handling and DI hooks), and atomic timestamped photo saving (`DEFAULT_CAPTURE_DIR = helium/captured_images`, `save_image()`). |
 | [`recorder.py`](recorder.py) | Clean camera `VideoRecorder` (`DEFAULT_RECORDINGS_DIR = helium/recordings`, `mp4v` `.mp4` with `XVID` `.avi` fallback, collision-safe unique filenames, auto-resize on resolution change, idempotent `stop()`, DI `writer_factory`). |
 | [`settings.py`](settings.py) & [`settings.json`](settings.json) | `AppSettings` & `ShortcutConfig` loader/saver with malformed-JSON fallback, safe `launch_app()` (`shell=False`), and interactive `run_configure_cli()` (`--configure`). Default `settings.json` includes a disabled `Thumb+Pinky` `open_app` entry. |
-| [`settings_ui.py`](settings_ui.py) | Pure OpenCV `SettingsPanel` & `ButtonRect` hit-testing (no extra GUI deps). Always renders clickable `[1 Draw] [2 Photo] [3 Rec] [V] [S Settings]` toolbar and optional modal Settings panel (mode/view, shortcut `ON/OFF`, distinct Finger A/B, Action, inline Command typing with `Enter`/`Backspace`/`Esc` swallowing hotkeys, `Save & Apply` live save & reload) on the display copy only. |
-| [`canvas.py`](canvas.py) | `AirCanvas` holding a persistent black `uint8` BGR ink layer, `FINGER_COLORS_BGR`, duck-typed `draw_finger_overlays()`, and `composite_canvas_on_camera()`. Supports unified overlay previews via `render_preview(..., detected_hands=..., background_bgr=...)` without mutating `ink_layer` or source camera frames. |
-| [`app.py`](app.py) | Owns the webcam loop (`ThumbTracker(num_hands=2)`), `ViewState` (`overlay`/`side-by-side`/`canvas-only`, `draw`/`photo`/`record`), `CaptureState` (flash + toast + `last_saved_path` + pinch connector), `SettingsPanel` mouse/key wiring & `_reload_detectors()` live hot-reload, `build_shortcut_detectors()`, `compose_preview()`, `handle_key()`, `process_frame()`, `process_frame_with_camera()` (clean photos & recordings), QT5-safe `is_window_closed()`, `cleanup_resources()` (stops recorder in `finally`), and CLI flags (`--view`, `--mode`, `--settings`, `--open-settings`, `--configure`, `--capture-dir`, `--recordings-dir`, `--no-camera-preview`). |
-| [`tests/`](tests/) | 34 pytest unit and integration tests across `test_motion.py` (12), `test_canvas.py` (6), and `test_app.py` (16) with `conftest.py`. |
+| [`settings_ui.py`](settings_ui.py) | Pure OpenCV `SettingsPanel` & `ButtonRect` hit-testing (no extra GUI deps, `in_place=True` fast render). Always renders clickable `[1 Draw] [2 Photo] [3 Rec] [V] [S Settings]` toolbar and optional modal Settings panel on the display copy only. |
+| [`canvas.py`](canvas.py) | `AirCanvas` holding a persistent black `uint8` BGR ink layer with `has_ink` blank-skip, SIMD `composite_canvas_on_camera()`, C1-smooth midpoint quadratic Bezier `cv2.LINE_AA` strokes, `FINGER_COLORS_BGR`, and duck-typed `draw_finger_overlays()`. |
+| [`app.py`](app.py) | Owns the webcam loop (`ThreadedCamera` newest-frame pacing + `BUFFERSIZE=1`/`MJPG`/`FPS=60`, `adaptive_smoothing=True`, full-res `inference_width=0`, `low_light_boost=True`), mode-gated `Thumb+Index` pinch, `ViewState`, `CaptureState`, `SettingsPanel` hot-reload, clean photos & recordings, QT5-safe `is_window_closed()`, `cleanup_resources()`, and CLI flags including `--chess`. |
+| [`chess_engine.py`](chess_engine.py) | Side-to-move POV chess analyzer (`MoveSuggestion`, `find_stockfish_binary()`, `AlphaBetaEngine`, `ChessAnalyzer` with Stockfish auto-detect + built-in fallback). |
+| [`chess_vision.py`](chess_vision.py) | Pure OpenCV/NumPy/`python-chess` board quad detection, perspective warp, 9-feature square signatures, legal move inference (normal, en passant, castling), and debounced `BoardMoveTracker`. |
+| [`chess_settings.py`](chess_settings.py) | Validated JSON load/save for `helium/chess_settings.json` (`VALID_INPUT_SOURCES = ("screen", "camera")`). |
+| [`chess_capture.py`](chess_capture.py) | `FrameCaptureSource` (`mss` → `PIL.ImageGrab` → `grim` for `"screen"`, OpenCV webcam for `"camera"`), clamped `crop_to_region()`, safe `select_region_interactive()`, and full DI. |
+| [`chess_app.py`](chess_app.py) | Headless `ChessAssistantController` and always-on-top dark-theme Tkinter `ChessPopupApp` (mini 8×8 Unicode board + green arrow + `Settings` dialog). |
+| [`tests/`](tests/) | 47 pytest unit and integration tests across `test_motion.py` (13), `test_canvas.py` (8), `test_app.py` (20), and `test_chess.py` (6) with `conftest.py`. |
 
 ## Privacy & Local-Only Scope
 
@@ -211,13 +241,17 @@ Pinching `Thumb` (landmark `4`) and `Index` (landmark `8`) together on either de
 
 ## Measured Verification Results
 
-- **Dependency check (`uv pip check --python .venv/bin/python`):** `Checked 23 packages` — all compatible.
+- **Dependency check (`uv pip check --python .venv/bin/python`):** `Checked 26 packages` — all compatible.
 - **OpenCV check:** Exactly one desktop build installed (`opencv-contrib-python==5.1.0.95`, `GUI: QT5 5.15.19`). `requirements.txt` matches `uv pip freeze` exactly.
-- **Model load & inference smoke check:** `ThumbTracker()` (`num_hands=2`) loaded `helium/hand_landmarker.task` in `VIDEO` mode and ran `detect_hands()` on a blank `480×640` BGR frame cleanly (returned `[]`, strictly increasing `last_timestamp_ms`).
-- **Module imports:** `demo`, `tracker`, `motion`, `clipboard`, `recorder`, `settings`, `settings_ui`, `canvas`, and `app` all import cleanly in `.venv`.
+- **Performance benchmarks (640×480 in `.venv`):**
+  - Blank canvas composite (`has_ink=False`): `4.909 ms` → **`0.044 ms`** (~111× faster); drawn SIMD `cv2.copyTo`: `6.178 ms` → **`0.504 ms`** (~12.3× faster).
+  - `maybe_boost_low_light` (`gamma=0.55` `cv2.LUT`): **`0.226 ms`** dark (`luma=20 → 63.0`) / **`0.030 ms`** bright (skip).
+  - Smooth Bezier `cv2.LINE_AA` circle stroke (500 pts): **`0.0599 ms/frame`**.
+  - `ThumbTracker(num_hands=2, inference_width=320)`: `11.81 ms (84.7 FPS)`; full-res `640×480`: `13.64 ms (73.3 FPS)`; end-to-end `overlay` pipeline (`iw=320`): **`12.92 ms/frame (77.4 FPS)`**.
+  - `AlphaBetaEngine` depth-3 startpos: **`46.8 ms`** (`Nf3 (+0.5)`).
 - **Automated tests (`.venv/bin/python -m pytest -v`):**
-  - `34 passed in 0.60s` (independent verifier run; tester run: `34 passed in 0.70s`).
-  - Coverage includes zero movement, exact `100.0 px/s` brief example, `alpha=0.35` smoothing, edge clipping, `None` and `> 200 ms` gap resets, `dt <= 0` speed skipping, `< 2 px` `"still"` threshold and positive-y-down directions, separate `depth_z`, `FPSTracker`, `PinchDetector` and `FingerPairDetector` (`Thumb+Pinky`) hysteresis/cooldown/closest-hand selection, stroke separation, `clear()`, non-mutating `render_preview()`, `composite_canvas_on_camera()` and overlay preview, resolution changes, `ThumbTracker` BGR→RGB and strictly increasing timestamps, key handling without a hand (`Space`, `C`/`c`, `1`/`2`/`3`, `M`/`m`, `R`/`r`, `V`/`v`, `S`/`s`, `Q`/`q`/`Escape`), cleanup/discard, privacy check, 3-way `V` view cycle, single-mirror `process_frame_with_camera()`, two-hand / 5-finger `detect_hands()` and dual-pane overlays, memory-only PNG clipboard helper, `save_image()` atomic unique naming and all 4 toast branches, QT5 `NULL guiReceiver` guard & call-order regression test, `settings.py` load/save/fallback and `shell=False` `launch_app()`, `VideoRecorder` `mp4v`→`XVID` fallback with clean mirrored video frames, and `SettingsPanel` click hit-testing/distinct Finger A-B/Action cycling/inline command editing with hotkey swallowing/unclosed-quote handling/`Save & Apply` live hot-reload.
+  - `47 passed in 0.83s` (independent verifier run; tester run: `47 passed in 0.72s`).
+  - Covers Air Drawing motion/adaptive smoothing/pinch/shortcuts, canvas Bezier strokes & fast SIMD compositing, `ThumbTracker` BGR→RGB/low-light boost/downscaling/confidence thresholds, `ThreadedCamera` newest-frame pacing, mode-gated pinch, `captured_images/` saving & clipboard fallbacks, `VideoRecorder`, `SettingsPanel` inline editing & hot-reload, QT5 `NULL guiReceiver` guard, and the Chess Move Analyzer (`chess_engine`, `chess_vision`, `chess_settings`, `chess_capture`, `chess_app`).
 - **Directory hygiene:** `helium/captured_images/` is empty, `helium/recordings/` is not created until recording starts, and no stray image, video, CSV, JSON, or log files were created.
 
 ## Untested / Manual Checks Remaining
@@ -229,4 +263,5 @@ The following checks require a live user, physical webcam, and interactive displ
 3. **Real `mp4v`/`XVID` video playback:** Record a short clip with `R` (or pinch in `record` mode), verify it lands cleanly in `helium/recordings/` with zero ink/HUD overlays, and play it back in a local video player.
 4. **Live QT5 in-window Settings panel, mouse/keyboard & `Thumb + Pinky` launch:** Click `[S Settings]` (or press `S`), test clicking toolbar/panel controls with a real mouse, type a command inline with real keyboard events (verifying `q`/`c`/`r`/`v` type normally without firing hotkeys), click `Save & Apply`, and verify live hot-reloaded `Thumb + Pinky` app launching (also test interactive `--configure` terminal prompts).
 5. **Front-vs-side view 20-second coverage comparison:** Perform two 20-second thumb-tracking passes (front-facing vs side-angle) and compare tracking retention / dropout frequency.
-6. **Live pinch capture to `captured_images/` & real clipboard paste:** Test pinching `Thumb + Index` in `draw`/`photo` mode to verify PNG output in `helium/captured_images/`, and install `wl-clipboard` (recommended on Wayland) or `xclip` to verify pasting into another app (neither `wl-copy` nor `xclip` is installed on this host).
+6. **Live pinch capture to `captured_images/` & real clipboard paste:** Test pinching `Thumb + Index` in `photo` mode to verify PNG output in `helium/captured_images/`, and install `wl-clipboard` (recommended on Wayland) or `xclip` to verify pasting into another app (neither `wl-copy` nor `xclip` is installed on this host).
+7. **Live Chess Move Analyzer (`chess_app.py` / `app.py --chess`):** Verify live Tkinter popup rendering, Wayland screen capture (`mss`/`PIL` — install `grim` or run under XWayland if Wayland blocks screen capture), physical webcam chessboard detection/warping, `Select Region` ROI flow in camera mode, and real Stockfish UCI binary (not installed on this host).

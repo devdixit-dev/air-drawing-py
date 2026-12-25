@@ -74,3 +74,30 @@ def launch_app(action):
     return subprocess.Popen(
         launch_command(action), cwd=Path.home(), env=env, start_new_session=True
     )
+
+
+CHESS_CONFIG = ROOT / "chess_settings.json"
+CHESS_OPTIONS = {
+    "source": ("screen", "camera"),
+    "side": ("white", "black"),
+    "bottom": ("white", "black"),
+}
+
+
+def chess_options():
+    try:
+        saved = json.loads(CHESS_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    return {
+        key: saved[key] if saved.get(key) in choices else choices[0]
+        for key, choices in CHESS_OPTIONS.items()
+    }
+
+
+def save_chess_options(options):
+    if any(options.get(k) not in values for k, values in CHESS_OPTIONS.items()):
+        raise ValueError("Invalid chess settings")
+    CHESS_CONFIG.write_text(json.dumps(options, indent=2), encoding="utf-8")
