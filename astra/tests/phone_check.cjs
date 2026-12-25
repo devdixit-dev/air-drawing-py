@@ -270,6 +270,17 @@ async function check(browserType) {
         drawFake(fakeGame);
       });
       await p.waitForFunction(() => board.turn() === "b");
+      // Return a lifted piece to its square. The previous advice should resume.
+      await p.evaluate(() => {
+        const lifted = new Chess(fakeGame.fen());
+        lifted.remove("e7");
+        drawFake(lifted);
+      });
+      await p.locator("#tracking").waitFor({ state: "visible" });
+      await p.evaluate(() => drawFake(fakeGame));
+      await p.locator("#tracking").waitFor({ state: "hidden" });
+      assert.equal(await p.evaluate(() => state.index), 1);
+      assert.ok(await p.locator("#advice").isVisible());
       // Simulate missing a reply and the next move while a hand covers the board.
       await p.evaluate(() => {
         fakeGame.move("e5");
@@ -285,6 +296,10 @@ async function check(browserType) {
       await p.fill("#missed", "e5 e5");
       await click("#content .primary");
       assert.match(await read("error"), /No changes/);
+      assert.equal(await p.evaluate(() => state.index), 1);
+      await p.fill("#missed", "c5 Nf3");
+      await click("#content .primary");
+      assert.match(await read("error"), /Check square/);
       assert.equal(await p.evaluate(() => state.index), 1);
       await p.fill("#missed", "e5 Nf3");
       await click("#content .primary");

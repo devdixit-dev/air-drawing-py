@@ -6,7 +6,8 @@ No server, account or connection to your computer is required while playing.
 
 ## Android
 
-1. Copy **AstraChess.apk** to the phone and open it in Files. Choose Install.
+1. Copy **AstraChess.apk** to the phone and open it in Files. Choose Install
+   or Update. Version 1.1 can replace the earlier local build.
    This is a locally signed package for Android 8 or newer. Use a current
    Android System WebView. If prompted, [allow installation from your file manager](https://support.google.com/pixelphone/answer/7391672?hl=en)
    for this install and turn that permission off afterward.
@@ -49,7 +50,15 @@ not sync. Position persistence on restart depends on viewer storage.
 Match the physical position in Astra first. Mount the phone above the board.
 Tap Camera, grant permission, then mark the playable corners clockwise from
 the top left. Check orientation and grid placement. Start tracking, then
-allow each move to settle with the board clear. Tap Stop camera before
-correcting a position. Switching apps stops capture. The app analyzes camera
-frames in memory. It does not record another app's screen or draw over it.
+allow each move to settle with the board clear.
+
+Astra hides the old suggestion as a piece moves. If **Check board** appears,
+clear the view first. Tracking continues automatically when the move is clear.
+If the last move in Astra is `hxg5` and Black has already played `b4`, tap
+**Correct position**, enter `b4`, and tap **Resume tracking**. Enter multiple
+missed moves in order, separated by spaces. Leave the field empty only if
+both boards already match. If the phone moved, stop and restart Camera to
+mark the corners again.
+
+Switching apps stops capture. The app analyzes camera frames in memory. It does not record another app's screen or draw over it.
 Use only for practice or games allowing engine help.

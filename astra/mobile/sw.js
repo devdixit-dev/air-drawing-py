@@ -1,4 +1,4 @@
-const CACHE="astra-ec3c77f7566f7ffa",FILES=["NOTICE.txt", "app.js", "camera.js", "data.js", "icon.svg", "icon180.png", "icon192.png", "icon512.png", "index.html", "manifest.webmanifest", "styles.css", "vendor/GPL-3.txt", "vendor/chess-LICENSE.txt", "vendor/chess.js", "vendor/stockfish.js", "vendor/stockfish.wasm"];
+const CACHE="astra-37a363f91f280ca5",FILES=["NOTICE.txt", "app.js", "camera.js", "data.js", "icon.svg", "icon180.png", "icon192.png", "icon512.png", "index.html", "manifest.webmanifest", "styles.css", "vendor/GPL-3.txt", "vendor/chess-LICENSE.txt", "vendor/chess.js", "vendor/stockfish.js", "vendor/stockfish.wasm"];
 
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));

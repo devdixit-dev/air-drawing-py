@@ -4856,9 +4856,11 @@ camera = (() => {
     count = 0,
     session = 0,
     checkingSince = null,
+    unavailableSince = null,
     frozen = false;
   function stop() {
     restore();
+    unavailableSince = null;
     session++;
     clearInterval(timer);
     stream?.getTracks().forEach((t) => t.stop());
@@ -4888,12 +4890,14 @@ camera = (() => {
     if (video.readyState < 2) {
       count = 0;
       checking();
-      if (performance.now() - checkingSince > 3000) {
+      unavailableSince ??= performance.now();
+      if (performance.now() - unavailableSince > 3000) {
         cancel();
         text("hint", "Camera paused. Tap Camera to restart tracking.");
       }
       return;
     }
+    unavailableSince = null;
     const current = describe(grab().data, map);
     const movement = Math.max(...current.map((x, i) => delta(previous[i], x)));
     previous = current;
@@ -4997,10 +5001,21 @@ camera = (() => {
         }
         const fixed = replay(next);
         const current = describe(grab().data, map);
-        if (!aligned(fixed, current)) {
+        // Reject clear contradictions before replacing the camera reference.
+        const mismatch = SQUARES.find((s, i) => {
+          const was = !!board.get(s),
+            now = !!fixed.get(s);
+          if (was !== now && delta(reference[i], current[i]) < 5) return true;
+          return (
+            was && now && reference[i].energy >= 10 && current[i].energy < 3
+          );
+        });
+        if (mismatch || !aligned(fixed, current)) {
           text(
             "error",
-            "Clear the board or restart Camera to mark the corners again.",
+            mismatch
+              ? "Check square " + mismatch + " and the missed moves."
+              : "Clear the board or restart Camera to mark the corners again.",
           );
           return;
         }
@@ -5164,7 +5179,7 @@ camera = (() => {
     }
   }
   sheet.addEventListener("close", () => {
-    if (!active) stop();
+    if (!active && !sheet.open) stop();
   });
   window.stopAstraCamera = () => {
     if (stream) {
