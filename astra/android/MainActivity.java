@@ -6,20 +6,28 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.WindowInsets;
 import android.webkit.*;
-import java.io.IOException;
+import android.content.Intent;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.provider.Settings;
+import android.widget.Toast;
+import android.widget.FrameLayout;
 import java.util.Arrays;
 
 public final class MainActivity extends Activity {
-    // This origin is resolved exclusively from the APK, with no Internet permission.
-    private static final String ORIGIN = "https://astra.invalid/";
+    private static final int OVERLAY = 10, PROJECT = 11;
+    private String position;
     private WebView view;
     private PermissionRequest pending;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (saved != null) position = saved.getString("position");
         view = new WebView(this);
-        view.setBackgroundColor(0xff101c1c);
-        view.setOnApplyWindowInsetsListener((v, insets) -> {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(0xff101c1c);
+        frame.addView(view);
+        frame.setOnApplyWindowInsetsListener((v, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 35) {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
@@ -28,29 +36,10 @@ public final class MainActivity extends Activity {
             }
             return insets;
         });
-        setContentView(view);
-        WebSettings settings = view.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccess(false);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        view.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return true;
-            }
-            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                if (ORIGIN.equals(r.getUrl().toString())) {
-                    try {
-                        return new WebResourceResponse("text/html", "UTF-8", getAssets().open("AstraChess.html"));
-                    } catch (IOException ignored) {}
-                }
-                return null;
-            }
-        });
+        setContentView(frame);
         view.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest request) {
-                if (!ORIGIN.equals(request.getOrigin().toString().replaceAll("/?$", "/")) || pending != null ||
+                if (!LocalPage.ORIGIN.equals(request.getOrigin().toString().replaceAll("/?$", "/")) || pending != null ||
                         !Arrays.asList(request.getResources()).contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
                     request.deny();
                 } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -64,7 +53,62 @@ public final class MainActivity extends Activity {
                 if (pending == request) pending = null;
             }
         });
-        view.loadUrl(ORIGIN);
+        view.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void begin(String config) {
+                runOnUiThread(() -> {
+                    if (position != null || isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+                    if (ScreenService.running) {
+                        message("Stop the current screen coach first.");
+                        return;
+                    }
+                    position = config;
+                    try {
+                        if (Settings.canDrawOverlays(MainActivity.this)) requestProjection();
+                        else startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName())), OVERLAY);
+                    } catch (RuntimeException e) {
+                        message("Screen sharing or floating windows are unavailable.");
+                    }
+                });
+            }
+        }, "AstraAndroid");
+        new LocalPage(view, false, () -> view.evaluateJavascript(LocalPage.script(view, "launcher.js"), null));
+    }
+
+    private void requestProjection() {
+        startActivityForResult(getSystemService(MediaProjectionManager.class)
+                .createScreenCaptureIntent(), PROJECT);
+    }
+
+    private void message(String text) {
+        position = null;
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (position == null) return;
+        try {
+            if (request == OVERLAY) {
+                if (Settings.canDrawOverlays(this)) requestProjection();
+                else message("Allow Astra to display over other apps to show the coach.");
+            } else if (request == PROJECT) {
+                if (result != RESULT_OK || data == null) {
+                    message("Screen sharing cancelled.");
+                    return;
+                }
+                startForegroundService(new Intent(this, ScreenService.class)
+                        .putExtra("grant", data).putExtra("position", position));
+                position = null;
+            }
+        } catch (RuntimeException e) {
+            message("Unable to start sharing. Try Screen coach again.");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("position", position);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {

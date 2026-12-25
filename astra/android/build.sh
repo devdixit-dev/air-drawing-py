@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after build_mobile.py. Only the self-contained HTML goes into the APK.
+# Run after build_mobile.py. Include the local Android coach controls.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 root="$PWD"
@@ -19,9 +19,10 @@ trap 'rm -r -- "$work"' EXIT
 mkdir -p "$work"/{assets,classes,res/drawable-nodpi}
 cp mobile/icon192.png "$work/res/drawable-nodpi/astra.png"
 cp phone/AstraChess.html "$work/assets/"
+cp android/launcher.js android/screen.js "$work/assets/"
 aapt2 compile --dir "$work/res" -o "$work/res.zip"
 aapt2 link -I "$platform" --manifest android/AndroidManifest.xml -A "$work/assets" -o "$work/raw.apk" "$work/res.zip"
-javac -encoding UTF-8 --release 8 -cp "$platform" -d "$work/classes" android/MainActivity.java
+javac -encoding UTF-8 --release 8 -cp "$platform" -d "$work/classes" android/*.java
 d8 --min-api 26 --lib "$platform" --output "$work" "$work"/classes/local/astra/chess/*.class
 (cd "$work" && zip -q raw.apk classes.dex)
 zipalign -f 4 "$work/raw.apk" "$work/aligned.apk"
