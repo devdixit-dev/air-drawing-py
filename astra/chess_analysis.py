@@ -10,6 +10,8 @@ import chess.engine
 import cv2
 import numpy as np
 
+from chess_lessons import choose_line, explain_move, history_note, position_key
+
 ROOT = Path(__file__).resolve().parent
 CELL = 40
 SIZE = 8 * CELL
@@ -34,11 +36,17 @@ def parse_position(fen):
     return board
 
 
-def suggestion(engine, board, seconds=0.65):
+def suggestion(engine, board, seconds=0.65, *, wins=None):
     """Return a legal move in algebraic notation and explicit source/destination."""
     if board.is_game_over():
         return "Game over", board.result()
-    info = engine.analyse(board, chess.engine.Limit(time=seconds))
+    examples = wins.get(position_key(board), {}) if wins else {}
+    limit = chess.engine.Limit(time=seconds)
+    if examples:
+        lines = engine.analyse(board, limit, multipv=2)
+        info = choose_line(board, lines, examples)
+    else:
+        info = engine.analyse(board, limit)
     move = info["pv"][0]
     if move not in board.legal_moves:
         raise ValueError("Engine returned an illegal move")
@@ -49,7 +57,12 @@ def suggestion(engine, board, seconds=0.65):
     score = info["score"].pov(board.turn)
     if score.is_mate() and score.mate() > 0:
         detail += f"  ·  Mate in {score.mate()}"
-    return board.san(move), detail
+    notes = [detail, explain_move(board, move)]
+    pv = info["pv"]
+    if len(pv) > 1:
+        notes.append("Possible line   " + board.variation_san(pv[:3]))
+    notes.append(history_note(board, move, examples))
+    return board.san(move), "\n".join(note for note in notes if note)
 
 
 def find_screen_board(frame):
@@ -170,7 +183,7 @@ def square_features(gray):
     return np.stack((tiles(edges), contrast), axis=-1)[:, 5:-5, 5:-5]
 
 
-def changes(before, after):
+def changes(before, after, *, screen=False):
     diff = np.abs(before - after).mean(axis=(1, 2, 3))
     # Removing the last-move highlight changes the apparent contrast of a
     # stationary piece. Match its edge shape AND signed foreground contrast
@@ -184,6 +197,10 @@ def changes(before, after):
 
         similarity = dot(old, new) / np.sqrt(dot(old, old) * dot(new, new) + 1)
         unchanged = (similarity[:, 0] > 0.91) & (similarity[:, 1] > 0.65)
+        if screen:
+            # A sprite can move a pixel on its final animation frame. The
+            # signed fill stays almost identical even when its edges shift.
+            unchanged |= (similarity[:, 0] > 0.74) & (similarity[:, 1] > 0.91)
         diff[indices[unchanged]] = 0
     return diff
 
@@ -215,15 +232,33 @@ def correction(board, text):
     return result
 
 
-def affected_squares(board, move):
-    squares = {move.from_square, move.to_square}
-    if board.is_en_passant(move):
-        squares.add(move.to_square - 8 if board.turn else move.to_square + 8)
+def piece_transfers(board, move):
+    yield move.from_square, move.to_square
     if board.is_castling(move):
         rank = chess.square_rank(move.from_square)
-        files = (7, 5) if board.is_kingside_castling(move) else (0, 3)
-        squares.update(chess.square(file, rank) for file in files)
+        src, dst = (7, 5) if board.is_kingside_castling(move) else (0, 3)
+        yield chess.square(src, rank), chess.square(dst, rank)
+
+
+def affected_squares(board, move):
+    squares = {sq for pair in piece_transfers(board, move) for sq in pair}
+    if board.is_en_passant(move):
+        squares.add(move.to_square - 8 if board.turn else move.to_square + 8)
     return frozenset(squares)
+
+
+def pieces_landed(board, move, before, after):
+    """Wait for the outline of each moving piece to match its source."""
+    if move.promotion:
+        return True  # Promotions change shape and require manual confirmation.
+    for src, dst in piece_transfers(board, move):
+        # Only compare outlines. The destination background can be either
+        # square color, and can also carry a last-move highlight.
+        a, b = before[src, :, :, 0], after[dst, :, :, 0]
+        similarity = np.sum(a * b) / np.sqrt(np.sum(a * a) * np.sum(b * b) + 1)
+        if similarity < 0.74:
+            return False
+    return True
 
 
 def _matching_footprints(board, difference, threshold):
@@ -278,17 +313,15 @@ class Observation:
 
 
 class BoardTracker:
-    def __init__(self, board, reference):
+    def __init__(self, board, reference, *, screen=False):
         self.board = board.copy()
-        self.reference = reference
-        self.previous = reference
-        self.pending = ()
-        self.since = 0
-        self.promotions = []
+        self.screen = screen
+        self.reset(reference)
 
     def reset(self, frame):
         self.reference = self.previous = frame
         self.pending = ()
+        self.since = 0
         self.promotions = []
 
     def apply(self, move, frame):
@@ -303,8 +336,8 @@ class BoardTracker:
         # The result dialog can cover the entire board after the last move.
         if self.board.is_game_over():
             return Observation("steady")
-        diff = changes(self.reference, current)
-        moving = float(changes(self.previous, current).max())
+        diff = changes(self.reference, current, screen=self.screen)
+        moving = float(changes(self.previous, current, screen=self.screen).max())
         self.previous = current
         self.promotions = []
         # Small focus and illumination changes show up most on occupied
@@ -325,6 +358,10 @@ class BoardTracker:
             current[src, :, :, 0].mean()
             > self.reference[src, :, :, 0].mean() * 0.75 + 4
             or current[dst, :, :, 0].mean() < 4
+            or (
+                self.screen
+                and not pieces_landed(self.board, move, self.reference, current)
+            )
         ):
             self.pending = ()
             return Observation("uncertain")

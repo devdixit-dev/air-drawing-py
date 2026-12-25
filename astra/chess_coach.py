@@ -21,9 +21,9 @@ from chess_analysis import (
     correction,
     engine_path,
     find_screen_board,
-    parse_position,
     suggestion,
 )
+from chess_lessons import load_wins
 from chess_source import FrameSource
 from shortcuts import chess_options, save_chess_options
 
@@ -34,6 +34,11 @@ MUTED = "#afc1ca"
 MINT = "#63e6be"
 AMBER = "#ffca84"
 FONT = "Helvetica"
+
+
+def study_position(board, wins):
+    with chess.engine.SimpleEngine.popen_uci(engine_path(), timeout=4) as engine:
+        return suggestion(engine, board, wins=wins)
 
 
 def label(parent, text, size=10, color=TEXT, bold=False, **kwargs):
@@ -102,6 +107,7 @@ class Coach:
 
     def setup(self, notice=""):
         self.page(426)
+        self.wins = load_wins()
         label(self.box, "Game settings", 21, TEXT, True, pady=8)
         options = chess_options()
         self.fields = {}
@@ -142,10 +148,16 @@ class Coach:
                     cursor="hand2",
                 ).grid(row=0, column=i, sticky="ew", padx=(0, 3))
         label(
-            self.box, "Starting FEN   ·   Leave blank for a new game", 10, MUTED, pady=6
+            self.box,
+            "Moves (e4 c5) or FEN   ·   Blank for a new game",
+            10,
+            MUTED,
+            pady=6,
         )
+        self.position_text = tk.StringVar(self.root)
         self.fen = tk.Entry(
             self.box,
+            textvariable=self.position_text,
             bg=PANEL,
             fg=TEXT,
             insertbackground=TEXT,
@@ -167,18 +179,58 @@ class Coach:
             self.info.configure(text=msg, fg=MUTED)
 
         self.fields["source"].trace_add("write", explain)
+        self.position_text.trace_add("write", explain)
         if not notice:
             explain()
-        button(self.box, "Set up board", self.start, True).pack(fill="x", pady=4)
+        row = tk.Frame(self.box, bg=BG)
+        row.pack(fill="x", pady=4)
+        self.study_button = button(row, "Suggest move", self.study)
+        self.study_button.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        self.start_button = button(row, "Set up board", self.start, True)
+        self.start_button.pack(side="right", expand=True, fill="x")
         label(
             self.box, "For practice and games that allow engine help.", 9, MUTED, pady=6
         )
         self.center()
 
+    def study(self):
+        """Preview advice for the side to move without opening a capture source."""
+        try:
+            board = correction(chess.Board(), self.fen.get())
+        except ValueError as error:
+            self.info.configure(text=str(error), fg=AMBER)
+            return
+        side = "White" if board.turn else "Black"
+        self.info.configure(text=f"Analysing for {side}...", fg=MUTED)
+        for widget in (self.study_button, self.start_button, self.fen):
+            widget.configure(state="disabled")
+        future = self.executor.submit(study_position, board, self.wins)
+
+        def show():
+            if not future.done():
+                self.timer = self.root.after(60, show)
+                return
+            self.timer = None
+            for widget in (self.study_button, self.start_button, self.fen):
+                widget.configure(state="normal")
+            try:
+                move, detail = future.result()
+                title = move if board.is_game_over() else f"{side} to move   ·   {move}"
+                self.info.configure(text=f"{title}\n{detail}", fg=MINT)
+            except (
+                chess.engine.EngineError,
+                OSError,
+                TimeoutError,
+                ValueError,
+            ) as error:
+                self.info.configure(text=str(error), fg=AMBER)
+
+        show()
+
     def start(self):
         options = {k: v.get() for k, v in self.fields.items()}
         try:
-            self.board = parse_position(self.fen.get())
+            self.board = correction(chess.Board(), self.fen.get())
             binary = engine_path()
             save_chess_options(options)
             self.engine = chess.engine.SimpleEngine.popen_uci(binary, timeout=4)
@@ -193,13 +245,13 @@ class Coach:
         self.page(420)
         label(
             self.box,
-            "Choose the game window" if self.screen else "Opening camera…",
+            "Choose the game window" if self.screen else "Opening camera...",
             16,
             TEXT,
             True,
             pady=12,
         )
-        label(self.box, "Waiting for the first frame…", 10, MUTED)
+        label(self.box, "Waiting for the first frame...", 10, MUTED)
         button(self.box, "Cancel", self.back).pack(fill="x", pady=12)
         self.center()
         self.wait_frame()
@@ -334,7 +386,7 @@ class Coach:
         except ValueError as error:
             self.message.configure(text=str(error), fg=AMBER)
             return
-        self.tracker = BoardTracker(self.board, reference)
+        self.tracker = BoardTracker(self.board, reference, screen=self.screen)
         self.source_size = self.frozen.shape[:2]
         self.frozen = self.image = None
         self.page(296, popup=True)
@@ -369,9 +421,11 @@ class Coach:
         if board.is_game_over():
             self.advice = ("Game over", board.result())
         elif board.turn == self.player:
-            self.future = self.executor.submit(suggestion, self.engine, board.copy())
+            self.future = self.executor.submit(
+                suggestion, self.engine, board.copy(), wins=self.wins
+            )
         else:
-            self.advice = ("Waiting", "Watching for the opponent’s move")
+            self.advice = ("Waiting", "Watching for the opponent's move")
 
     def tick(self):
         if self.source.error:
@@ -393,29 +447,34 @@ class Coach:
             except (chess.engine.EngineError, OSError, TimeoutError, ValueError) as exc:
                 self.advice = ("Engine error", str(exc))
             self.future = None
+        unclear = observation.state in ("uncertain", "checking")
+        if not unclear:
+            self.uncertain_since = None
+        elif self.uncertain_since is None:
+            self.uncertain_since = now
+        warning = self.uncertain_since is not None and now - self.uncertain_since > 1.5
         if observation.state == "promotion":
             self.move.configure(text="Promotion")
             self.detail.configure(
                 text="Use Correct position to enter the promotion, e.g. a7a8q."
             )
-        elif observation.state in ("uncertain", "checking"):
-            if self.uncertain_since is None:
-                self.uncertain_since = now
-            self.move.configure(text="Checking…")
-            self.detail.configure(text="Keep the board clear and still.")
+        elif warning:
+            self.move.configure(text="Check board")
+            self.detail.configure(
+                text="Clear the board view. If a move was missed, enter it in Correct position."
+            )
+        elif unclear:
+            self.move.configure(text="Checking...")
+            self.detail.configure(text="Waiting for the pieces to settle.")
         else:
-            self.uncertain_since = None
             move, detail = self.advice or (
-                "Thinking…",
+                "Thinking...",
                 "Stockfish is analysing the position",
             )
             self.move.configure(text=move)
             self.detail.configure(text=detail)
-        warning = self.uncertain_since is not None and now - self.uncertain_since > 1.5
         status = "Recording screen" if self.screen else "Camera active"
-        self.status.configure(
-            text=status + ("   ·   Check position" if warning else "")
-        )
+        self.status.configure(text=status)
         self.timer = self.root.after(85, self.tick)
 
     def correct(self):
@@ -442,7 +501,7 @@ class Coach:
                 board = correction(self.tracker.board, answer)
                 reference = self.features(self.source.frame)
                 check_setup(board, reference)
-                self.tracker = BoardTracker(board, reference)
+                self.tracker = BoardTracker(board, reference, screen=self.screen)
                 self.analyse()
             except ValueError as exc:
                 messagebox.showerror(

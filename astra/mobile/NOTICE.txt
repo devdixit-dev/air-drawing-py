@@ -1,0 +1,15 @@
+Astra Chess | Offline libraries
+
+Stockfish.js 17.1.0 Lite single-threaded (stockfish.js and stockfish.wasm).
+Copyright Stockfish contributors, Stockfish.js contributors and Chess.com LLC.
+GPL version 3. See vendor/GPL-3.txt.
+Corresponding source and build instructions
+https://github.com/nmrugg/stockfish.js/tree/602fd7e1a571a2be71f242942db90483731f2a1f
+https://github.com/nmrugg/stockfish.js/archive/602fd7e1a571a2be71f242942db90483731f2a1f.zip
+
+chess.js 1.4.0 by Jeff Hlywa, BSD-2-Clause.
+See vendor/chess-LICENSE.txt. Source at https://github.com/jhlywa/chess.js
+
+Chess pieces by Cburnett (Colin M.L. Burnett) as distributed in python-chess
+2.0.0, GPL v3 or later. See vendor/GPL-3.txt. Original SVG markup in data.js.
+https://github.com/niklasf/python-chess

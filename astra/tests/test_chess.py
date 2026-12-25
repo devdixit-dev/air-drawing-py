@@ -312,3 +312,82 @@ def test_king_badges_cannot_excuse_unrelated_disturbance():
     for i in range(6):
         tracker.observe(frame, i * 0.15)
     assert not tracker.board.move_stack
+
+
+@pytest.mark.parametrize("white_bottom", [True, False])
+@pytest.mark.parametrize("fps", [8, 12])
+def test_screen_drag_castle_recapture_and_b4(white_bottom, fps):
+    """A drag can last longer than the stability timer in the reported game."""
+    reader = BoardReader(board_transform(CORNERS), white_bottom)
+    board = chess.Board()
+    tracker = BoardTracker(board, reader.read(render(board, white_bottom)), screen=True)
+    moves = "e4 g6 d4 Bg7 Nc3 d6 Be3 a6 Nf3 b5 h4 Nf6 e5 Ng4 Ng5 O-O Qf3 Nxe3 Qxe3 h6 O-O-O hxg5 hxg5 b4"
+    for ply, san in enumerate(moves.split(), start=1):
+        board.push_san(san)
+        current = reader.read(render(board, white_bottom))
+        if ply in (21, 23):
+            # The king has arrived but the rook is sliding, or the pawn is
+            # being held above g5. The changed squares alone look legal.
+            held = current.copy()
+            square = chess.D1 if ply == 21 else chess.G5
+            held[square] = np.roll(held[square], 7, axis=1)
+            for i in range(fps):
+                tracker.observe(held, ply * 2 + i / fps)
+            assert tracker.board.ply() == ply - 1
+        accepted = []
+        for i in range(fps):
+            obs = tracker.observe(current, ply * 2 + 1 + i / fps)
+            if obs.state == "moved":
+                accepted.append(obs.move)
+        assert accepted == [san]
+        assert board.fen() == tracker.board.fen()
+    assert tracker.board.turn == chess.WHITE
+    assert tracker.observe(current, 50).state == "steady"
+
+
+def test_screen_cancelled_queen_drag_then_real_move():
+    from chess_analysis import correction
+
+    board = correction(chess.Board(), "e4 b6")
+    reader = BoardReader(board_transform(CORNERS), True)
+    start = reader.read(render(board))
+    tracker = BoardTracker(board, start, screen=True)
+    board.push_san("Qg4")
+    played = reader.read(render(board))
+    held = played.copy()
+    held[chess.G4] = np.roll(held[chess.G4], -8, axis=0)
+    for i in range(12):
+        tracker.observe(held, i / 10)
+    assert tracker.observe(start, 2).state == "steady"
+    assert tracker.board.ply() == 2
+    for i in range(6):
+        tracker.observe(played, 3 + i / 10)
+    assert tracker.board.fen() == board.fen()
+
+
+def test_settled_fill_with_shifted_edges_is_still_the_same_screen_piece():
+    from chess_analysis import changes
+
+    reader = BoardReader(board_transform(CORNERS), True)
+    b = chess.Board()
+    before = reader.read(render(b))
+    after = before.copy()
+    piece = after[chess.B7]
+    piece[:] = np.roll(piece, 2, axis=1)
+    assert changes(before, after)[chess.B7] > 7
+    assert changes(before, after, screen=True)[chess.B7] == 0
+    # A same-type capture must remain visible even with identical geometry.
+    after[chess.B7, :, :, 1] *= -1
+    assert changes(before, after, screen=True)[chess.B7] > 7
+
+
+def test_screen_shape_check_does_not_apply_to_physical_pieces():
+    reader = BoardReader(board_transform(CORNERS), True)
+    b = chess.Board()
+    tracker = BoardTracker(b, reader.read(render(b)), screen=False)
+    b.push_san("e4")
+    frame = reader.read(render(b))
+    frame[chess.E4] = np.roll(frame[chess.E4], 6, axis=0)
+    for i in range(6):
+        tracker.observe(frame, i * 0.1)
+    assert tracker.board.fen() == b.fen()

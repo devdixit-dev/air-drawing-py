@@ -1,5 +1,35 @@
 # Astra
 
+## Offline phone version
+
+See the [phone setup guide](phone/README.md) for Android and iPhone.
+Both [the Android APK](phone/AstraChess.apk) and [the self-contained HTML
+file](phone/AstraChess.html) include all three saved games and 91 example
+positions. Stockfish 17.1 Lite runs locally. The mobile app supports a
+touch board, FEN or move input, replay and optional camera tracking.
+The desktop screen recorder and floating window are desktop features.
+
+### Rebuild the local phone files
+
+Run `.venv/bin/python build_mobile.py` in this folder after adding new PGNs
+or changing the mobile files. This refreshes the game data and portable
+HTML. Use `android/build.sh` afterward to create an updated APK. The script
+expects Java 21, zip, Android SDK platform 35 and Build Tools 35.0.0.
+Set `JAVA_HOME` and `ANDROID_HOME` to your local tools. For a different
+SDK layout, set `ANDROID_JAR` and `BUILD_TOOLS` as well.
+
+Keep the private signing key and its password in `.android-local/` backed
+up locally for updates. Do not share that directory. Only the portable
+HTML is included as an Android asset. The chess libraries and their
+licenses are in `mobile/vendor/` and `mobile/NOTICE.txt`.
+
+Run `node tests/phone_check.cjs` with Playwright, Chromium and WebKit
+installed. The tests run the local file without network access. Set
+`CHROME_BIN` to use a local Chrome executable. Tests cover replay,
+book matches, offline engine responses, move entry, undo, promotion,
+mate, small viewports and simulated camera input. Device-specific
+WebView permissions and real phone camera accuracy still need testing.
+
 ## Chess coach
 
 From the `astra` folder, start the coach directly with
@@ -11,14 +41,50 @@ From the `astra` folder, start the coach directly with
 Alternatively, in air drawing, stop any recording and press **S**. Choose the
 source and click **Open chess**. This exits drawing and releases its camera.
 
+### Try a move without capture
+
+Enter moves separated by spaces, such as `e4 c5` or `e2e4 g8f6`, or paste a
+FEN. Click **Suggest move**. Astra analyzes the side to move, regardless of
+the **I play** setting. Leave the input blank for White's first move. This
+button does not open the camera, record the desktop or play a move.
+
+Both the preview and live popup show a recommendation, a short explanation
+when available, and a possible continuation when the engine provides one.
+The opponent can choose a different reply.
+
+### How the saved games help
+
+When game settings open, Astra reads the main lines of local standard chess
+PGNs in `chess_results/`. It indexes moves by the winning side, skipping
+duplicates, draws and unfinished games. A match requires the same pieces,
+turn, castling rights and legal en passant options. The three included games
+provide 91 distinct examples, all for White. New positions and Black's turns
+still get a fresh Stockfish search.
+
+In a matching position, Astra compares up to two Stockfish lines. It may
+favor a previous winning move within 0.10 pawn of the top score if its
+evaluation is nonnegative and it avoids an immediate or claimable draw.
+For a forced mate it only favors a matching win with the same mate distance.
+When the recommendation differs, Astra labels the historical move separately.
+This uses local examples and leaves Stockfish's trained weights unchanged.
+
+| Saved game | Lesson to try |
+| --- | --- |
+| [Martin](chess_results/martin-checkmate.pgn) | Enter `e4 Nf6`. White's e5 attacks the knight on f6, gaining space with tempo. |
+| [Vishy](chess_results/vishy-checkmate.pgn) | On move 30, Nh6+ vacated f5 and opened the g4 bishop's attack on the rook on c8. White took it after the king moved. |
+| [Maximum](chess_results/maximum-checkmate.pgn) | Enter `4k3/3p2Q1/4pB2/p6p/Pp6/1P6/3K1P1P/8 w - - 0 35`. In the game, Qe7# worked because the bishop on f6 protected the queen. |
+
+### Follow a live game
+
 1. Choose **Screen recording** or **Camera**, your playing color and the
-   color at the bottom of the image. For a new game, leave **Starting FEN**
+   color at the bottom of the image. For a new game, leave the moves field
    empty and set up the coach before White moves. For an existing game,
-   paste the current position in Forsyth–Edwards Notation (FEN), including
-   whose turn it is.
+   enter the moves so far or paste the current position in Forsyth–Edwards
+   Notation (FEN), including whose turn it is.
 2. Click **Set up board**. For screen recording, select the game window in
    the desktop picker. Recording starts on sharing and saves a silent WebM
-   in `screen_recordings/`. Sharing an entire monitor includes other visible
+   in `screen_recordings/`. Chess mode requests a hidden pointer so it
+   won't obscure pieces. Sharing an entire monitor includes other visible
    windows and the popup. Keep the popup away from the board. For camera
    input, mount the camera above the board with even lighting and all squares
    in view. The unmirrored camera frames stay in memory. To select another
@@ -34,8 +100,13 @@ source and click **Open chess**. This exits drawing and releases its camera.
    and returns to settings.
 
 Astra tracks one legal move at a time by comparing the squares that change.
-Keep the board fixed, move the pointer or your hand clear, and let each
-move settle. It cannot identify an arbitrary starting position from an image.
+In screen mode, **Checking...** normally clears when the piece lands. During
+castling, Astra waits for both the king and rook. If **Check board** appears,
+finish the move, keep the board fixed and move your hand or pointer clear.
+Tracking continues automatically. Compare **Last move** with the move list.
+If the list is one move ahead, enter just that move in **Correct position**.
+For example, if Astra shows White's `hxg5` and Black has replied `b4`, enter
+`b4`. Astra cannot identify an arbitrary starting position from an image.
 If moves were missed, select **Correct position** and enter moves such as
 `e4 e5`, a promotion such as `a7a8q`, or the current FEN. Use `undo` to
 remove the last tracked move or `sync` to refresh the image when the tracked
@@ -249,7 +320,8 @@ OpenCV 5.1.0. The app requests 640 × 480 and uses the actual frame dimensions.
 
 | Check | Result |
 | --- | --- |
-| Automated tests | 54 passed, including 20 chess cases covering automatic board detection, last-move highlights, checkmate badges, legal moves, both orientations, camera noise, manual correction, engine output, capture and settings |
+| Automated tests | 76 passed, including 42 chess cases covering board detection, held and cancelled drags, castling, highlight changes, checkmate badges, camera noise, manual correction, engine output and saved games |
+| Desktop tracking | Replayed two recorded boards at 8, 10 and 12 samples per second with three timing offsets. All 18 runs reached the expected position. The popup returned to White's turn after 12...b4. |
 | Live Chess.com bot game | White won against Martin (250) with 17. Qxh7#. See the [result screenshot](chess_results/martin-checkmate.png) and [PGN](chess_results/martin-checkmate.pgn). |
 | Popup replay | Located the board on the recorded desktop and tracked the first 27 half-moves from captured frames. The full 33 half-moves were also tested with generated frames. |
 | Chess popup and recording | Tracked five moves on a virtual display and decoded the WebM. Tested the popup with generated boards and the local engine. |

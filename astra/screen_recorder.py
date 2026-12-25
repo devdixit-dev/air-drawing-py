@@ -94,11 +94,12 @@ def record(source, bus=None, session=None, *, chess_feed=False):
         "target-bitrate=6000000 keyframe-max-dist=60 ! webmmux ! filesink name=output"
     )
     if chess_feed:
-        # The portal grants a single source. Keep recording at its native
-        # cadence and deliver a separate low-rate feed to the board tracker.
+        # PipeWire can go silent as soon as an animation finishes. Rate-limit
+        # the preview consumer, keeping the newest frame queued. A videorate
+        # drop filter can discard the final frame until the next mouse event.
         raw += (
-            " ! tee name=split split. ! queue leaky=downstream max-size-buffers=2 "
-            "! videorate drop-only=true max-rate=8 "
+            " ! tee name=split split. ! queue leaky=downstream max-size-buffers=1 "
+            "! identity sleep-time=80000 "
             "! jpegenc quality=92 ! appsink name=analysis sync=false "
             "max-buffers=1 drop=true wait-on-eos=false split. ! queue"
         )
@@ -184,6 +185,7 @@ def record(source, bus=None, session=None, *, chess_feed=False):
 
 def main():
     Gst.init(None)
+    chess_feed = "--chess" in sys.argv
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     created = request(
         bus,
@@ -201,7 +203,8 @@ def main():
             (session,),
             {
                 "types": GLib.Variant("u", 3),  # One monitor or window.
-                "cursor_mode": GLib.Variant("u", 2),
+                # Keep the pointer out of captured chess piece outlines.
+                "cursor_mode": GLib.Variant("u", 1 if chess_feed else 2),
             },
         )
         reply = request(bus, "Start", "(osa{sv})", (session, ""), {})
@@ -226,7 +229,7 @@ def main():
             f"pipewiresrc fd={fd} {target} do-timestamp=true",
             bus,
             session,
-            chess_feed="--chess" in sys.argv,
+            chess_feed=chess_feed,
         )
     finally:
         try:

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101c1c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Astra Chess</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon180.png">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main>
+<header>
+  <img src="icon.svg" alt="" width="38" height="38">
+  <h1>Astra <span>Chess</span></h1>
+  <button id="status" class="bare">Preparing…</button>
+</header>
+<section class="play">
+  <div class="title">
+    <h2 id="turn">White to move</h2>
+    <button id="flip" class="bare"><svg viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg>Flip</button>
+  </div>
+  <div id="board" aria-label="Chessboard"></div>
+  <nav>
+    <button id="prev" aria-label="Previous move"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+    <button id="position" class="bare" title="Edit position">Enter moves or FEN</button>
+    <button id="next" aria-label="Next move"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+  </nav>
+</section>
+<section class="coach">
+  <article id="tracking" hidden>
+    <div role="status">
+      <h2 id="trackingTitle"></h2>
+      <p id="trackingHelp"></p>
+    </div>
+    <button class="primary" id="correct" hidden>Correct position</button>
+  </article>
+  <article id="advice" aria-live="polite">
+    <div class="kicker"><span id="heading">Suggested move</span><span id="score"></span></div>
+    <div class="move"><strong id="san">...</strong><span id="description"></span></div>
+    <p id="reason">Starting Stockfish on this device…</p>
+    <p id="line"></p>
+    <p id="history"></p>
+    <button class="primary" id="apply" disabled>Play suggestion</button>
+  </article>
+  <div class="actions">
+    <button id="library"><svg viewBox="0 0 24 24"><path d="M4 4v16M8 4v16M13 4l6 16M14 8l4-1M17 17l4-1"/></svg>Games</button>
+    <button id="camera"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>Camera</button>
+    <button id="reset"><svg viewBox="0 0 24 24"><path d="M5 4v5h5M5 9a8 8 0 1 1 0 6"/></svg>Reset</button>
+  </div>
+  <p id="hint">Tap a piece, then a highlighted square.</p>
+</section>
+</main>
+<dialog id="sheet"><form method="dialog"><button class="close" aria-label="Close">×</button></form><h2 id="title"></h2><div id="content"></div></dialog>
+<script src="vendor/chess.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script src="camera.js"></script>
+</body></html>
